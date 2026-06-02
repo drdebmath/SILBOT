@@ -13,9 +13,7 @@
     return new THREE.Vector3(worldX, worldY, worldZ);
   }
 
-  function key(x, y, z) {
-    return `${x},${y},${z}`;
-  }
+  function key(x, y, z) { return `${x},${y},${z}`; }
 
   function easeInOutCubic(t) {
     return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;

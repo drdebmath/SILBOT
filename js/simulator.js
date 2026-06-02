@@ -2,12 +2,9 @@
   const { SPHERE_RADIUS, CHANNEL_COLORS, BLOCK } = SILBOT.Config;
   const { key, gridToWorld } = SILBOT.Lattice;
 
-  // The order here is strictly Down -> Horizontal -> Up. 
-  // This natively creates gravity without requiring full map scans.
-  const MOVES = [
-      [0, -1, 0], [0, -1, 1], [0, -1, -1], [1, -1, 0], [-1, -1, 0], 
-      [0, 0, 1], [0, 0, -1], [1, 0, 0], [-1, 0, 0], 
-      [0, 1, 0], [0, 1, 1], [0, 1, -1], [1, 1, 0], [-1, 1, 0] 
+  const ALLOWED_MOVES = [
+      [0, -1, 0], [0, -1, 1], [0, -1, -1], [1, -1, 0], [-1, -1, 0], // Gravity Falls
+      [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]                  // Horizontal Push
   ];
 
   class Simulator {
@@ -21,24 +18,15 @@
       this.funnelMeshes = []; 
       this.isAutoFilling = false;
       this.spawnTimer = 0;
-      this.solidifyCheckIndex = 0; 
       this.solidifiedCount = 0;
-      this.structureMesh = null;
       this.logger = () => {}; 
       this.sphereGeo = new THREE.SphereGeometry(SPHERE_RADIUS, 16, 16);
-
       this.funnelGeo = new THREE.ConeGeometry(0.8, 1.5, 16);
       this.funnelGeo.rotateX(Math.PI);
       this.funnelMat = new THREE.MeshStandardMaterial({ color: 0x333333, metalness: 0.8 });
     }
 
-    setLogger(loggerFunc) {
-      this.logger = loggerFunc;
-    }
-
-    get isPipelineIdle() {
-        return this.agents.every(a => a.isIdle());
-    }
+    setLogger(loggerFunc) { this.logger = loggerFunc; }
 
     placeFunnelAtNode(node) {
       if (this.funnels.some(f => f.x === node.x && f.z === node.z)) return;
@@ -48,7 +36,6 @@
       funnelMesh.position.set(funnelPos.x, funnelPos.y + 1.5, funnelPos.z);
       this.scene.add(funnelMesh);
       this.funnelMeshes.push(funnelMesh);
-
       this.logger(`Funnel placed at Grid(${node.x}, ${node.y}, ${node.z})`);
     }
 
@@ -59,59 +46,24 @@
       this.logger("All funnels removed.");
     }
 
-    toggleAutoFill(state) {
-      this.isAutoFilling = state;
-    }
+    toggleAutoFill(state) { this.isAutoFilling = state; }
 
     createAgentAt(x, y, z) {
       const agentKey = key(x, y, z);
       const color = CHANNEL_COLORS[Math.floor(Math.random() * CHANNEL_COLORS.length)];
       const agent = new SILBOT.Agent({
-        x, y, z, color,
-        sphereGeo: this.sphereGeo, scene: this.scene, simulator: this
+        x, y, z, color, sphereGeo: this.sphereGeo, scene: this.scene, simulator: this
       });
       this.occupancyMap.set(agentKey, agent);
       this.agents.push(agent);
       return agent;
     }
 
-    hasAnyEmptySpace(startX, startY, startZ) {
-      const startKey = key(startX, startY, startZ);
-      const queue = [startKey];
-      const visited = new Set([startKey]);
-
-      while (queue.length > 0) {
-        const currKey = queue.shift();
-
-        if (currKey !== startKey && this.cavityMap.has(currKey) && !this.wallMap.has(currKey) && !this.occupancyMap.has(currKey)) {
-            return true; 
-        }
-
-        const [cx, cy, cz] = currKey.split(',').map(Number);
-        for (const [dx, dy, dz] of MOVES) {
-          const nx = cx + dx, ny = cy + dy, nz = cz + dz;
-          const nKey = key(nx, ny, nz);
-
-          const inBoundsX = nx >= 0 && nx <= BLOCK.width;
-          const inBoundsZ = nz >= 0 && nz <= BLOCK.depth;
-          const isAir = ny >= BLOCK.height && inBoundsX && inBoundsZ; 
-          
-          if ((this.cavityMap.has(nKey) || isAir) && !this.wallMap.has(nKey) && !visited.has(nKey)) {
-              visited.add(nKey);
-              queue.push(nKey);
-          }
-        }
-      }
-      return false;
-    }
-
-    // LAG FIX: This now strictly breaks immediately upon finding the first empty space.
-    findNextStepTowardsEmpty(startX, startY, startZ) {
-      const startKey = key(startX, startY, startZ);
+    findNextStepTowardsEmpty(agent) {
+      const startKey = key(agent.x, agent.y, agent.z);
       const queue = [startKey];
       const visited = new Set([startKey]);
       const parentMap = new Map(); 
-      
       let bestTargetKey = null;
 
       while (queue.length > 0) {
@@ -119,19 +71,17 @@
 
         if (currKey !== startKey && this.cavityMap.has(currKey) && !this.wallMap.has(currKey) && !this.occupancyMap.has(currKey)) {
             bestTargetKey = currKey;
-            break; // FAST GREEDY EXIT: Stops processing instantly, completely eliminating lag
+            break; 
         }
 
         const [cx, cy, cz] = currKey.split(',').map(Number);
-        for (const [dx, dy, dz] of MOVES) {
+        for (const [dx, dy, dz] of ALLOWED_MOVES) {
           const nx = cx + dx, ny = cy + dy, nz = cz + dz;
           const nKey = key(nx, ny, nz);
 
-          const inBoundsX = nx >= 0 && nx <= BLOCK.width;
-          const inBoundsZ = nz >= 0 && nz <= BLOCK.depth;
-          const isAir = ny >= BLOCK.height && inBoundsX && inBoundsZ;
+          if (nKey === agent.lastNodeKey) continue;
           
-          if ((this.cavityMap.has(nKey) || isAir) && !this.wallMap.has(nKey) && !visited.has(nKey)) {
+          if (this.cavityMap.has(nKey) && !this.wallMap.has(nKey) && !visited.has(nKey)) {
               visited.add(nKey);
               parentMap.set(nKey, currKey); 
               queue.push(nKey);
@@ -150,26 +100,31 @@
       return null;
     }
 
-    canMoveFurther(agent) {
-      return this.findNextStepTowardsEmpty(agent.x, agent.y, agent.z) !== null;
+    pushAgent(agent) {
+        if (!agent.isIdle()) return;
+        const nextStep = this.findNextStepTowardsEmpty(agent);
+        
+        if (nextStep) {
+            agent.beginExpansion(nextStep.x, nextStep.y, nextStep.z);
+        } else {
+            this.makeSolid(agent);
+        }
     }
 
     injectParticle(funnelNode) {
-      // OVERLAP FIX: Force particles to strictly spawn in the free Air layer 
-      // directly above the rigid structure. They will walk across the roof into the hole.
-      const spawnY = BLOCK.height;
-      const feedY = BLOCK.height + 1;
-      const feedKey = key(funnelNode.x, feedY, funnelNode.z);
+      const spawnY = funnelNode.y + 1;
+      const spawnKey = key(funnelNode.x, spawnY, funnelNode.z);
       
-      if (this.wallMap.has(feedKey) || this.occupancyMap.has(feedKey)) return;
+      if (this.wallMap.has(spawnKey) || this.occupancyMap.has(spawnKey)) {
+          const blocker = this.occupancyMap.get(spawnKey);
+          if (blocker && blocker.isIdle()) this.pushAgent(blocker);
+          return;
+      }
 
-      const nextStep = this.findNextStepTowardsEmpty(funnelNode.x, feedY, funnelNode.z);
-      if (!nextStep) return;
-
-      const agent = this.createAgentAt(funnelNode.x, feedY, funnelNode.z);
-      if (!agent) return;
-
-      agent.pushTo(funnelNode.x, spawnY, funnelNode.z);
+      const agent = this.createAgentAt(funnelNode.x, spawnY, funnelNode.z);
+      if (agent) {
+          this.pushAgent(agent);
+      }
     }
 
     makeSolid(agent) {
@@ -177,43 +132,31 @@
       const agentKey = key(agent.x, agent.y, agent.z);
       this.cavityMap.delete(agentKey);
       this.wallMap.add(agentKey);
-      for (const [nodeKey, occupant] of this.occupancyMap) {
-        if (occupant === agent) this.occupancyMap.delete(nodeKey);
+      
+      if (this.occupancyMap.get(agentKey) === agent) {
+          this.occupancyMap.delete(agentKey);
       }
+      
       this.agents = this.agents.filter(a => a !== agent);
       this.solidifiedCount++;
 
       if (this.solidifiedCount % 10 === 0) {
-          this.logger(`Milestone: ${this.solidifiedCount} particles packed.`);
+          this.logger(`Milestone: ${this.solidifiedCount} particles packed into the cavity.`);
       }
     }
 
     update(deltaTime) {
+      // Funnel injects naturally - triggers the initial push
       if (this.isAutoFilling && this.funnels.length > 0) {
-        if (this.isPipelineIdle) {
-            this.spawnTimer += deltaTime;
-            if (this.spawnTimer >= 0.05) { 
-              this.spawnTimer = 0;
-              this.funnels.forEach(f => this.injectParticle(f));
-            }
-        }
-      }
-
-      [...this.agents].forEach((a) => {
-         a.update(deltaTime);
-      });
-
-      if (this.agents.length > 0) {
-          for (let i = 0; i < 2; i++) {
-              if (this.agents.length === 0) break;
-              this.solidifyCheckIndex = (this.solidifyCheckIndex + 1) % this.agents.length;
-              const a = this.agents[this.solidifyCheckIndex];
-              
-              if (a && a.isIdle() && !this.hasAnyEmptySpace(a.x, a.y, a.z)) {
-                  this.makeSolid(a);
-              }
+          this.spawnTimer += deltaTime;
+          if (this.spawnTimer >= 0.3) { 
+            this.spawnTimer = 0;
+            this.funnels.forEach(f => this.injectParticle(f));
           }
       }
+
+      // ONLY advance animations and physics evaluations. NO background crawling.
+      [...this.agents].forEach((a) => a.update(deltaTime));
     }
   }
 

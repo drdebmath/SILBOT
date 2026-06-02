@@ -42,7 +42,6 @@
       }
     });
 
-    // BUG FIX: Stopped auto-placement. Now it just reminds you how to place it manually.
     btnPutFunnel.addEventListener('click', () => {
         if (isAutoFilling) return;
         logMessage("ACTION: Please hold SHIFT and click on the purple nodes at the top to place a funnel.");

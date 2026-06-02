@@ -51,7 +51,7 @@
       mesh.setColorAt(i, colorFor(node, cavityMap));
     });
 
-    mesh.userData.nodes = nodes; // Required for Raycaster mapping
+    mesh.userData.nodes = nodes;
     scene.add(mesh);
     return mesh;
   }
