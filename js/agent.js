@@ -7,6 +7,7 @@
     EXPANDING: 'EXPANDING', 
     WAITING: 'WAITING', 
     CONTRACTING: 'CONTRACTING', 
+    RETREATING: 'RETREATING',
     SOLIDIFIED: 'SOLIDIFIED'
   });
 
@@ -44,6 +45,7 @@
 
     solidify() {
       this.state = State.SOLIDIFIED;
+      this.x = this.sourceX; this.y = this.sourceY; this.z = this.sourceZ;
       this.material.color.setHex(COLORS.wall);
       this.material.roughness = 0.9;
       this.material.metalness = 0.1;
@@ -64,25 +66,19 @@
          const targetKey = key(this.targetX, this.targetY, this.targetZ);
          const occupant = this.simulator.occupancyMap.get(targetKey);
 
-         // DEADLOCK FIX: If the particle we pushed got trapped and solidified into a wall, 
-         // we can no longer move there. Abort and retract tail back to source.
+         // Retreat if target becomes a wall
          if (this.simulator.wallMap.has(targetKey)) {
-             this.targetX = this.sourceX;
-             this.targetY = this.sourceY;
-             this.targetZ = this.sourceZ;
-             this.state = State.CONTRACTING;
+             this.simulator.reservationMap.delete(targetKey);
+             this.state = State.RETREATING;
              this.progress = 0;
              return;
          }
          
-         // If node is vacated by B, A contracts into it
-         if (!occupant || occupant === this) {
+         if (!occupant) {
              this.state = State.CONTRACTING;
              this.progress = 0;
-             this.simulator.occupancyMap.delete(key(this.sourceX, this.sourceY, this.sourceZ));
-             this.simulator.occupancyMap.set(targetKey, this);
          } else if (occupant.isIdle()) {
-             // If B is stuck and idle, keep triggering B to move
+             // Keep pushing occupant until it finds a valid path (down, side, or up)
              this.simulator.pushAgent(occupant);
          }
          return;
@@ -96,43 +92,41 @@
         const targetKey = key(this.targetX, this.targetY, this.targetZ);
         const occupant = this.simulator.occupancyMap.get(targetKey);
 
-        if (occupant && occupant !== this) {
-            // A touches B! Enter WAITING state and trigger B's movement
+        if (this.simulator.wallMap.has(targetKey)) {
+             this.simulator.reservationMap.delete(targetKey);
+             this.state = State.RETREATING;
+             this.progress = 0;
+             return;
+        } else if (occupant && occupant !== this) {
             this.state = State.WAITING;
             if (occupant.isIdle()) {
                 this.simulator.pushAgent(occupant);
             }
         } else {
-            // Space is free, pull tail in immediately
             this.state = State.CONTRACTING;
             this.progress = 0;
-            this.simulator.occupancyMap.delete(key(this.sourceX, this.sourceY, this.sourceZ));
-            this.simulator.occupancyMap.set(targetKey, this);
         }
       } else if (this.state === State.CONTRACTING) {
         this.progress = 1.0;
         this.state = State.CONTRACTED;
         
-        this.lastNodeKey = key(this.sourceX, this.sourceY, this.sourceZ);
+        const sourceKey = key(this.sourceX, this.sourceY, this.sourceZ);
+        const targetKey = key(this.targetX, this.targetY, this.targetZ);
+
+        this.simulator.occupancyMap.delete(sourceKey);
+        this.simulator.occupancyMap.set(targetKey, this);
+        this.simulator.reservationMap.delete(targetKey);
+
+        this.lastNodeKey = sourceKey;
         this.x = this.targetX;
         this.y = this.targetY;
         this.z = this.targetZ;
-        
-        // GRAVITY CHECK: Only continue moving autonomously if falling downwards.
-        // If it hits a flat surface, it stops completely and waits for a push.
-        const DOWN_MOVES = [[0, -1, 0], [0, -1, 1], [0, -1, -1], [1, -1, 0], [-1, -1, 0]];
-        let canFall = false;
-        for (const [dx, dy, dz] of DOWN_MOVES) {
-            const dKey = key(this.x + dx, this.y + dy, this.z + dz);
-            if (this.simulator.cavityMap.has(dKey) && !this.simulator.wallMap.has(dKey) && !this.simulator.occupancyMap.has(dKey)) {
-                canFall = true;
-                break;
-            }
-        }
-        
-        if (canFall) {
-            this.simulator.pushAgent(this);
-        }
+      } else if (this.state === State.RETREATING) {
+        this.progress = 1.0;
+        this.state = State.CONTRACTED;
+        this.x = this.sourceX;
+        this.y = this.sourceY;
+        this.z = this.sourceZ;
       }
     }
 
@@ -149,6 +143,9 @@
       } else if (this.state === State.CONTRACTING) {
         const eased = easeInOutCubic(this.progress);
         this.stretch(start, end, 0.5 + eased * 0.5, 1 - eased, distance);
+      } else if (this.state === State.RETREATING) {
+        const eased = 1.0 - easeInOutCubic(this.progress);
+        this.stretch(start, end, eased * 0.5, eased, distance);
       } else { 
         const pos = gridToWorld(this.x, this.y, this.z);
         this.group.position.copy(pos);
