@@ -3,11 +3,15 @@
     const btnAutoFill = document.getElementById('btn-autofill');
     const btnPutFunnel = document.getElementById('btn-put-funnel');
     const btnRemoveFunnel = document.getElementById('btn-remove-funnel');
+    const btnTheme = document.getElementById('btn-theme'); // Theme Toggle
     const eventLog = document.getElementById('event-log');
+    
     const raycaster = new THREE.Raycaster();
     const mouse = new THREE.Vector2();
     let isAutoFilling = false;
+    let isDarkMode = false;
 
+    // --- LOGGING SYSTEM ---
     function logMessage(message) {
       const time = new Date().toLocaleTimeString('en-US', { hour12: false });
       const div = document.createElement('div');
@@ -20,9 +24,28 @@
     simulator.setLogger(logMessage);
     logMessage("System initialized. Awaiting input...");
 
+    // --- DARK MODE TOGGLE ---
+    btnTheme.addEventListener('click', () => {
+      isDarkMode = !isDarkMode;
+      document.body.classList.toggle('dark-mode', isDarkMode);
+      btnTheme.innerText = isDarkMode ? "☀️ Light" : "🌙 Dark";
+      
+      // Update Scene Background color slightly to match theme if desired
+      if (simulator.scene) {
+          const bgHex = isDarkMode ? 0x0f172a : SILBOT.Config.BACKGROUND;
+          simulator.scene.background.setHex(bgHex);
+          simulator.scene.fog.color.setHex(bgHex);
+      }
+    });
+
+    // --- RAYCASTER (Mouse Clicks) ---
     window.addEventListener('pointerdown', (event) => {
-      if (isAutoFilling || event.target.tagName !== 'CANVAS') return;
-      if (!event.shiftKey) return; 
+      // Prevent raycasting if clicking on the UI panel
+      if (isAutoFilling || event.target.closest('#ui-overlay')) return;
+      
+      // On desktop, require Shift. On Mobile, we allow direct tap if "Put Funnel" mode is needed.
+      const isMobile = window.innerWidth <= 768;
+      if (!isMobile && !event.shiftKey) return; 
 
       mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
       mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
@@ -42,9 +65,13 @@
       }
     });
 
+    // --- BUTTON CONTROLS ---
     btnPutFunnel.addEventListener('click', () => {
         if (isAutoFilling) return;
-        logMessage("ACTION: Please hold SHIFT and click on the purple nodes at the top to place a funnel.");
+        const msg = window.innerWidth <= 768 
+            ? "ACTION: Tap the purple nodes at the top of the cavity to place a funnel."
+            : "ACTION: Hold SHIFT and click on the purple nodes at the top to place a funnel.";
+        logMessage(msg);
     });
 
     btnRemoveFunnel.addEventListener('click', () => {
@@ -74,6 +101,7 @@
       }
     });
 
+    // --- STATS REFRESH ---
     function refresh() {
       stats.stepEl.innerText = simulator.solidifiedCount;
       stats.countEl.innerText = simulator.agents.length;

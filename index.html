@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>SILBOT — Programmable Matter Simulator</title>
   <link rel="stylesheet" href="css/styles.css">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -12,8 +12,13 @@
   <div id="canvas-container"></div>
 
   <div id="ui-overlay" class="side-panel">
-    <h1>Programmable Matter Simulator</h1>
-    <p><strong>Shift + Click</strong> on the top of the structure to place a funnel, or use the buttons below.</p>
+    
+    <div class="header-container">
+      <h1>SILBOT Simulator</h1>
+      <button id="btn-theme" class="theme-toggle">🌙 Dark</button>
+    </div>
+
+    <p><strong>Shift + Click</strong> on the top of the structure to place a funnel, or use the buttons.</p>
     <hr class="divider">
     
     <div class="stats-container">
@@ -24,7 +29,7 @@
     <div id="controls">
       <div class="btn-group">
         <button class="btn" id="btn-put-funnel" type="button" style="background-color: #3b82f6;">Put Funnel</button>
-        <button class="btn" id="btn-remove-funnel" type="button" style="background-color: #f59e0b;">Remove Funnel</button>
+        <button class="btn" id="btn-remove-funnel" type="button" style="background-color: #f59e0b;">Remove</button>
       </div>
       <div class="btn-group" style="margin-top: 10px;">
         <button class="btn" id="btn-autofill" type="button" disabled>Start Auto-Fill</button>
@@ -36,6 +41,10 @@
     <div id="event-log-wrapper">
       <h2>Event Log</h2>
       <div id="event-log"></div>
+    </div>
+
+    <div class="developer-signature">
+      Developed by Sohil Dangi
     </div>
   </div>
 
