@@ -6,6 +6,7 @@
     CONTRACTED: 'CONTRACTED', 
     EXPANDING: 'EXPANDING', 
     WAITING: 'WAITING', 
+    FINISHING_EXPANSION: 'FINISHING_EXPANSION',
     CONTRACTING: 'CONTRACTING', 
     RETREATING: 'RETREATING',
     SOLIDIFIED: 'SOLIDIFIED'
@@ -18,6 +19,7 @@
       this.targetX = x; this.targetY = y; this.targetZ = z;
       
       this.lastNodeKey = null; 
+      this.wasBlocked = false; 
       this.state = State.CONTRACTED;
       this.progress = 0;
       this.simulator = simulator;
@@ -39,6 +41,10 @@
       this.targetX = targetX; this.targetY = targetY; this.targetZ = targetZ;
       this.sourceX = this.x; this.sourceY = this.y; this.sourceZ = this.z;
       this.progress = 0;
+      
+      const targetKey = key(targetX, targetY, targetZ);
+      this.wasBlocked = this.simulator.occupancyMap.has(targetKey);
+      
       this.state = State.EXPANDING;
       return true;
     }
@@ -66,7 +72,6 @@
          const targetKey = key(this.targetX, this.targetY, this.targetZ);
          const occupant = this.simulator.occupancyMap.get(targetKey);
 
-         // Retreat if target becomes a wall
          if (this.simulator.wallMap.has(targetKey)) {
              this.simulator.reservationMap.delete(targetKey);
              this.state = State.RETREATING;
@@ -74,11 +79,10 @@
              return;
          }
          
-         if (!occupant) {
-             this.state = State.CONTRACTING;
+         if (!occupant || occupant === this) {
+             this.state = State.FINISHING_EXPANSION;
              this.progress = 0;
          } else if (occupant.isIdle()) {
-             // Keep pushing occupant until it finds a valid path (down, side, or up)
              this.simulator.pushAgent(occupant);
          }
          return;
@@ -103,9 +107,25 @@
                 this.simulator.pushAgent(occupant);
             }
         } else {
-            this.state = State.CONTRACTING;
+            if (this.wasBlocked) {
+                this.state = State.FINISHING_EXPANSION;
+            } else {
+                this.state = State.CONTRACTING;
+                this.simulator.occupancyMap.delete(key(this.sourceX, this.sourceY, this.sourceZ));
+                this.simulator.occupancyMap.set(targetKey, this);
+            }
             this.progress = 0;
         }
+      } else if (this.state === State.FINISHING_EXPANSION) {
+        this.progress = 1.0;
+        this.state = State.CONTRACTING;
+        this.progress = 0;
+        
+        const sourceKey = key(this.sourceX, this.sourceY, this.sourceZ);
+        const targetKey = key(this.targetX, this.targetY, this.targetZ);
+        this.simulator.occupancyMap.delete(sourceKey);
+        this.simulator.occupancyMap.set(targetKey, this);
+        
       } else if (this.state === State.CONTRACTING) {
         this.progress = 1.0;
         this.state = State.CONTRACTED;
@@ -113,8 +133,6 @@
         const sourceKey = key(this.sourceX, this.sourceY, this.sourceZ);
         const targetKey = key(this.targetX, this.targetY, this.targetZ);
 
-        this.simulator.occupancyMap.delete(sourceKey);
-        this.simulator.occupancyMap.set(targetKey, this);
         this.simulator.reservationMap.delete(targetKey);
 
         this.lastNodeKey = sourceKey;
@@ -137,15 +155,27 @@
 
       if (this.state === State.EXPANDING) {
         const eased = easeInOutCubic(this.progress);
-        this.stretch(start, end, eased * 0.5, eased, distance);
+        const maxStretch = this.wasBlocked ? 0.40 : 1.0;
+        const stretchT = eased * maxStretch;
+        this.stretch(start, end, stretchT * 0.5, stretchT, distance);
+        
       } else if (this.state === State.WAITING) {
-        this.stretch(start, end, 0.5, 1.0, distance);
+        this.stretch(start, end, 0.40 * 0.5, 0.40, distance);
+        
+      } else if (this.state === State.FINISHING_EXPANSION) {
+        const eased = easeInOutCubic(this.progress);
+        const stretchT = 0.40 + eased * 0.60;
+        this.stretch(start, end, stretchT * 0.5, stretchT, distance);
+        
       } else if (this.state === State.CONTRACTING) {
         const eased = easeInOutCubic(this.progress);
         this.stretch(start, end, 0.5 + eased * 0.5, 1 - eased, distance);
+        
       } else if (this.state === State.RETREATING) {
         const eased = 1.0 - easeInOutCubic(this.progress);
-        this.stretch(start, end, eased * 0.5, eased, distance);
+        const stretchT = 0.40 * eased;
+        this.stretch(start, end, stretchT * 0.5, stretchT, distance);
+        
       } else { 
         const pos = gridToWorld(this.x, this.y, this.z);
         this.group.position.copy(pos);

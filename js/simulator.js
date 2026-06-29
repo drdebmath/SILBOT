@@ -17,6 +17,8 @@
       this.isAutoFilling = false;
       this.spawnTimer = 0;
       this.solidifiedCount = 0;
+      this.speedMultiplier = 1.0; 
+      
       this.logger = () => {}; 
       this.sphereGeo = new THREE.SphereGeometry(SPHERE_RADIUS, 16, 16);
       this.funnelGeo = new THREE.ConeGeometry(0.8, 1.5, 16);
@@ -81,7 +83,6 @@
         let bestEmptyUp = [], bestOccupiedUp = [];
         let isTrafficJam = false;
 
-        // Categorized Moves
         const DOWN = [[0, -1, 0], [0, -1, 1], [0, -1, -1], [1, -1, 0], [-1, -1, 0]];
         const SIDE = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
         const UP   = [[0, 1, 0], [0, 1, 1], [0, 1, -1], [1, 1, 0], [-1, 1, 0]];
@@ -90,12 +91,14 @@
             const nx = agent.x + dx, ny = agent.y + dy, nz = agent.z + dz;
             const nKey = key(nx, ny, nz);
 
-            if (nKey === agent.lastNodeKey) return null; // Prevent backward loops
-            if (this.wallMap.has(nKey)) return null;     // Prevent phasing through walls
+            if (nKey === agent.lastNodeKey) return null; 
+            if (this.wallMap.has(nKey)) return null;     
 
+            // Reverted: Allows particles to spread on the Air layer above the cavity
             const isAir = ny >= BLOCK.height && nx >= 0 && nx <= BLOCK.width && nz >= 0 && nz <= BLOCK.depth;
-            if (!this.cavityMap.has(nKey) && !isAir) return null; // Must be valid cavity
-            if (!this.isAdjacentToSolid(nx, ny, nz) && ny < BLOCK.height) return null; // Must hug walls
+            if (!this.cavityMap.has(nKey) && !isAir) return null; 
+            
+            if (!this.isAdjacentToSolid(nx, ny, nz) && ny < BLOCK.height) return null;
 
             if (this.reservationMap.has(nKey)) {
                 isTrafficJam = true; 
@@ -104,7 +107,6 @@
 
             if (this.occupancyMap.has(nKey)) {
                 const occupant = this.occupancyMap.get(nKey);
-                // MUST NOT target particles currently animating. Wait for them to finish.
                 if (!occupant.isIdle()) {
                     isTrafficJam = true;
                     return null;
@@ -115,7 +117,6 @@
             return { x: nx, y: ny, z: nz, key: nKey, isEmpty: true };
         };
 
-        // Scan all directions
         for (const [dx, dy, dz] of DOWN) {
             const move = evaluateMove(dx, dy, dz);
             if (move) { move.isEmpty ? bestEmptyDown.push(move) : bestOccupiedDown.push(move); }
@@ -131,30 +132,17 @@
 
         const pickRandom = (arr) => arr.length > 0 ? arr[Math.floor(Math.random() * arr.length)] : null;
 
-        // --- THE STRICT PRIORITY SYSTEM ---
-        let move;
-
-        // Priority 1: Empty Bottom Nodes
-        move = pickRandom(bestEmptyDown);
+        // Reverted Priority
+        let move = pickRandom(bestEmptyDown);
         if (move) return { move, isTrafficJam: false };
-
-        // Priority 2: Empty Side Nodes
         move = pickRandom(bestEmptySide);
         if (move) return { move, isTrafficJam: false };
-
-        // Priority 3: Push Bottom Nodes (Forces downward chain reactions)
         move = pickRandom(bestOccupiedDown);
         if (move) return { move, isTrafficJam: false };
-
-        // Priority 4: Push Side Nodes
         move = pickRandom(bestOccupiedSide);
         if (move) return { move, isTrafficJam: false };
-
-        // Priority 5: Empty Up Nodes (Avoid upward movement unless floor is full)
         move = pickRandom(bestEmptyUp);
         if (move) return { move, isTrafficJam: false };
-        
-        // Priority 6: Push Up Nodes (Absolute last resort)
         move = pickRandom(bestOccupiedUp);
         if (move) return { move, isTrafficJam: false };
 
@@ -169,7 +157,6 @@
             this.reservationMap.set(result.move.key, agent);
             agent.beginExpansion(result.move.x, result.move.y, result.move.z);
         } else if (!result.isTrafficJam) {
-            // Trapped perfectly by walls. No traffic to wait for. Become wall.
             this.makeSolid(agent);
         }
     }
@@ -217,15 +204,17 @@
     }
 
     update(deltaTime) {
+      const scaledDeltaTime = deltaTime * this.speedMultiplier;
+
       if (this.isAutoFilling && this.funnels.length > 0) {
-          this.spawnTimer += deltaTime;
+          this.spawnTimer += scaledDeltaTime;
           if (this.spawnTimer >= 0.2) { 
             this.spawnTimer = 0;
             this.funnels.forEach(f => this.injectParticle(f));
           }
       }
 
-      [...this.agents].forEach((a) => a.update(deltaTime));
+      [...this.agents].forEach((a) => a.update(scaledDeltaTime));
     }
   }
 
