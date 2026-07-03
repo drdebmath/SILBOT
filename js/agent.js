@@ -8,7 +8,6 @@
     WAITING: 'WAITING', 
     FINISHING_EXPANSION: 'FINISHING_EXPANSION',
     CONTRACTING: 'CONTRACTING', 
-    RETREATING: 'RETREATING',
     SOLIDIFIED: 'SOLIDIFIED'
   });
 
@@ -18,7 +17,6 @@
       this.sourceX = x; this.sourceY = y; this.sourceZ = z;
       this.targetX = x; this.targetY = y; this.targetZ = z;
       
-      this.lastNodeKey = null; 
       this.wasBlocked = false; 
       this.state = State.CONTRACTED;
       this.progress = 0;
@@ -37,14 +35,10 @@
 
     beginExpansion(targetX, targetY, targetZ) {
       if (this.state !== State.CONTRACTED) return false;
-      
       this.targetX = targetX; this.targetY = targetY; this.targetZ = targetZ;
       this.sourceX = this.x; this.sourceY = this.y; this.sourceZ = this.z;
+      this.wasBlocked = this.simulator.occupancyMap.has(key(targetX, targetY, targetZ));
       this.progress = 0;
-      
-      const targetKey = key(targetX, targetY, targetZ);
-      this.wasBlocked = this.simulator.occupancyMap.has(targetKey);
-      
       this.state = State.EXPANDING;
       return true;
     }
@@ -60,92 +54,48 @@
     }
 
     update(deltaTime) {
-      if (this.state === State.SOLIDIFIED) return;
-      this.advancePhase(deltaTime);
-      this.renderPose();
-    }
+      if (this.state === State.SOLIDIFIED || this.state === State.CONTRACTED) return;
 
-    advancePhase(deltaTime) {
-      if (this.state === State.CONTRACTED) return;
-      
       if (this.state === State.WAITING) {
-         const targetKey = key(this.targetX, this.targetY, this.targetZ);
-         const occupant = this.simulator.occupancyMap.get(targetKey);
-
-         if (this.simulator.wallMap.has(targetKey)) {
-             this.simulator.reservationMap.delete(targetKey);
-             this.state = State.RETREATING;
-             this.progress = 0;
-             return;
-         }
-         
-         if (!occupant || occupant === this) {
-             this.state = State.FINISHING_EXPANSION;
-             this.progress = 0;
-         } else if (occupant.isIdle()) {
-             this.simulator.pushAgent(occupant);
-         }
-         return;
+          const occupant = this.simulator.occupancyMap.get(key(this.targetX, this.targetY, this.targetZ));
+          // Wait patiently until the occupant is completely out of the space
+          if (!occupant || occupant === this) {
+              this.state = State.FINISHING_EXPANSION;
+              this.progress = 0;
+          }
+          this.renderPose();
+          return;
       }
 
       this.progress += deltaTime * AGENT_SPEED * 2.0; 
-      if (this.progress < 1.0) return;
 
-      if (this.state === State.EXPANDING) {
+      if (this.progress >= 1.0) {
         this.progress = 1.0;
-        const targetKey = key(this.targetX, this.targetY, this.targetZ);
-        const occupant = this.simulator.occupancyMap.get(targetKey);
-
-        if (this.simulator.wallMap.has(targetKey)) {
-             this.simulator.reservationMap.delete(targetKey);
-             this.state = State.RETREATING;
-             this.progress = 0;
-             return;
-        } else if (occupant && occupant !== this) {
-            this.state = State.WAITING;
-            if (occupant.isIdle()) {
-                this.simulator.pushAgent(occupant);
-            }
-        } else {
-            if (this.wasBlocked) {
-                this.state = State.FINISHING_EXPANSION;
+        
+        if (this.state === State.EXPANDING) {
+            const occupant = this.simulator.occupancyMap.get(key(this.targetX, this.targetY, this.targetZ));
+            if (occupant && occupant !== this) {
+                this.state = State.WAITING; // Hit 40% threshold, hold position
             } else {
                 this.state = State.CONTRACTING;
-                this.simulator.occupancyMap.delete(key(this.sourceX, this.sourceY, this.sourceZ));
-                this.simulator.occupancyMap.set(targetKey, this);
+                this.progress = 0;
             }
+        } else if (this.state === State.FINISHING_EXPANSION) {
+            this.state = State.CONTRACTING;
             this.progress = 0;
+        } else if (this.state === State.CONTRACTING) {
+            // Move completely finished, update coordinates securely
+            this.state = State.CONTRACTED;
+            const srcKey = key(this.sourceX, this.sourceY, this.sourceZ);
+            const tgtKey = key(this.targetX, this.targetY, this.targetZ);
+            
+            this.simulator.occupancyMap.delete(srcKey);
+            this.simulator.occupancyMap.set(tgtKey, this);
+            
+            this.x = this.targetX; this.y = this.targetY; this.z = this.targetZ;
         }
-      } else if (this.state === State.FINISHING_EXPANSION) {
-        this.progress = 1.0;
-        this.state = State.CONTRACTING;
-        this.progress = 0;
-        
-        const sourceKey = key(this.sourceX, this.sourceY, this.sourceZ);
-        const targetKey = key(this.targetX, this.targetY, this.targetZ);
-        this.simulator.occupancyMap.delete(sourceKey);
-        this.simulator.occupancyMap.set(targetKey, this);
-        
-      } else if (this.state === State.CONTRACTING) {
-        this.progress = 1.0;
-        this.state = State.CONTRACTED;
-        
-        const sourceKey = key(this.sourceX, this.sourceY, this.sourceZ);
-        const targetKey = key(this.targetX, this.targetY, this.targetZ);
-
-        this.simulator.reservationMap.delete(targetKey);
-
-        this.lastNodeKey = sourceKey;
-        this.x = this.targetX;
-        this.y = this.targetY;
-        this.z = this.targetZ;
-      } else if (this.state === State.RETREATING) {
-        this.progress = 1.0;
-        this.state = State.CONTRACTED;
-        this.x = this.sourceX;
-        this.y = this.sourceY;
-        this.z = this.sourceZ;
       }
+      this.renderPose();
     }
 
     renderPose() {
@@ -155,30 +105,19 @@
 
       if (this.state === State.EXPANDING) {
         const eased = easeInOutCubic(this.progress);
-        const maxStretch = this.wasBlocked ? 0.40 : 1.0;
-        const stretchT = eased * maxStretch;
+        const stretchT = eased * (this.wasBlocked ? 0.40 : 1.0);
         this.stretch(start, end, stretchT * 0.5, stretchT, distance);
-        
       } else if (this.state === State.WAITING) {
-        this.stretch(start, end, 0.40 * 0.5, 0.40, distance);
-        
+        this.stretch(start, end, 0.40 * 0.5, 0.40, distance); // Hold the 40% physical touch pose
       } else if (this.state === State.FINISHING_EXPANSION) {
         const eased = easeInOutCubic(this.progress);
         const stretchT = 0.40 + eased * 0.60;
         this.stretch(start, end, stretchT * 0.5, stretchT, distance);
-        
       } else if (this.state === State.CONTRACTING) {
         const eased = easeInOutCubic(this.progress);
         this.stretch(start, end, 0.5 + eased * 0.5, 1 - eased, distance);
-        
-      } else if (this.state === State.RETREATING) {
-        const eased = 1.0 - easeInOutCubic(this.progress);
-        const stretchT = 0.40 * eased;
-        this.stretch(start, end, stretchT * 0.5, stretchT, distance);
-        
       } else { 
-        const pos = gridToWorld(this.x, this.y, this.z);
-        this.group.position.copy(pos);
+        this.group.position.copy(gridToWorld(this.x, this.y, this.z));
         this.mesh.scale.set(1, 1, 1);
         this.group.rotation.set(0, 0, 0);
       }

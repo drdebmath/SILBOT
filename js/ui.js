@@ -4,14 +4,14 @@
     const btnPutFunnel = document.getElementById('btn-put-funnel');
     const btnRemoveFunnel = document.getElementById('btn-remove-funnel');
     const btnTheme = document.getElementById('btn-theme'); 
-    const btnSpeed = document.getElementById('btn-speed'); 
+    const speedSlider = document.getElementById('speed-slider'); // NEW
+    const speedLabel = document.getElementById('speed-label');   // NEW
     const eventLog = document.getElementById('event-log');
     
     const raycaster = new THREE.Raycaster();
     const mouse = new THREE.Vector2();
     let isAutoFilling = false;
     let isDarkMode = false;
-    let currentSpeed = 1; 
 
     function logMessage(message) {
       const time = new Date().toLocaleTimeString('en-US', { hour12: false });
@@ -25,6 +25,7 @@
     simulator.setLogger(logMessage);
     logMessage("System initialized. Awaiting input...");
 
+    // Theme Toggle
     btnTheme.addEventListener('click', () => {
       isDarkMode = !isDarkMode;
       document.body.classList.toggle('dark-mode', isDarkMode);
@@ -37,17 +38,20 @@
       }
     });
 
-    btnSpeed.addEventListener('click', () => {
-        if (currentSpeed === 1) currentSpeed = 2;
-        else if (currentSpeed === 2) currentSpeed = 5;
-        else if (currentSpeed === 5) currentSpeed = 10;
-        else currentSpeed = 1; 
-
-        simulator.speedMultiplier = currentSpeed;
-        btnSpeed.innerText = `Speed: ${currentSpeed}x`;
-        logMessage(`Simulation speed changed to ${currentSpeed}x`);
+    // NEW: Dynamic Speed Slider Logic
+    speedSlider.addEventListener('input', (event) => {
+        const newSpeed = parseFloat(event.target.value);
+        simulator.speedMultiplier = newSpeed;
+        speedLabel.innerText = `Speed: ${newSpeed}x`;
     });
 
+    // Log the speed only when the user releases the slider to prevent spamming the console
+    speedSlider.addEventListener('change', (event) => {
+        const newSpeed = parseFloat(event.target.value);
+        logMessage(`Simulation speed set to ${newSpeed}x`);
+    });
+
+    // Raycast Funnel Placement
     window.addEventListener('pointerdown', (event) => {
       if (isAutoFilling || event.target.closest('#ui-overlay')) return;
       
@@ -64,7 +68,6 @@
         if (instanceId !== undefined) {
           const clickedNode = simulator.structureMesh.userData.nodes[instanceId];
           
-          // Reverted: Allows placement anywhere on the top layer
           if (clickedNode && clickedNode.y >= SILBOT.Config.BLOCK.height - 2) {
              simulator.placeFunnelAtNode(clickedNode);
              btnAutoFill.disabled = false;

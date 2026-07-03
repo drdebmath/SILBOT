@@ -31,8 +31,12 @@
         <button class="btn" id="btn-put-funnel" type="button" style="background-color: #3b82f6;">Put Funnel</button>
         <button class="btn" id="btn-remove-funnel" type="button" style="background-color: #f59e0b;">Remove</button>
       </div>
-      <div class="btn-group" style="margin-top: 10px;">
-        <button class="btn" id="btn-speed" type="button" style="background-color: #64748b; flex: 0.5;">Speed: 1x</button>
+      
+      <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 10px;">
+        <div style="display: flex; align-items: center; justify-content: space-between; background: var(--theme-btn-bg); padding: 8px 12px; border-radius: 6px;">
+            <label for="speed-slider" id="speed-label" style="font-size: 13px; font-weight: bold; width: 85px;">Speed: 1x</label>
+            <input type="range" id="speed-slider" min="1" max="100" value="1" step="1" style="flex-grow: 1; cursor: pointer;">
+        </div>
         <button class="btn" id="btn-autofill" type="button" disabled>Start Auto-Fill</button>
       </div>
     </div>
@@ -51,11 +55,11 @@
 
   <script src="js/config.js"></script>
   <script src="js/lattice.js"></script>
-  <script src="js/scene.js"></script>
-  <script src="js/structure.js"></script>
   <script src="js/agent.js"></script>
   <script src="js/simulator.js"></script>
+  <script src="js/structure.js"></script>
   <script src="js/ui.js"></script>
+  <script src="js/scene.js"></script>
   <script src="js/main.js"></script>
 </body>
 </html>

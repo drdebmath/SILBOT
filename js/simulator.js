@@ -7,11 +7,8 @@
       this.scene = scene;
       this.cavityMap = cavityMap;
       this.agents = [];
-      
       this.occupancyMap = new Map();
       this.wallMap = new Set();
-      this.reservationMap = new Map(); 
-
       this.funnels = [];
       this.funnelMeshes = []; 
       this.isAutoFilling = false;
@@ -51,114 +48,75 @@
     createAgentAt(x, y, z) {
       const agentKey = key(x, y, z);
       const color = CHANNEL_COLORS[Math.floor(Math.random() * CHANNEL_COLORS.length)];
-      const agent = new SILBOT.Agent({
-        x, y, z, color, sphereGeo: this.sphereGeo, scene: this.scene, simulator: this
-      });
+      const agent = new SILBOT.Agent({ x, y, z, color, sphereGeo: this.sphereGeo, scene: this.scene, simulator: this });
       this.occupancyMap.set(agentKey, agent);
       this.agents.push(agent);
       return agent;
     }
 
-    isAdjacentToSolid(x, y, z) {
-        const ADJ = [
-            [0,-1,0], [0,1,0], [1,0,0], [-1,0,0], [0,0,1], [0,0,-1],
-            [1,-1,0], [-1,-1,0], [0,-1,1], [0,-1,-1],
-            [-1,1,0], [1,1,0], [0,1,1], [0,1,-1] 
-        ];
-        for (const [dx, dy, dz] of ADJ) {
-            const nx = x + dx, ny = y + dy, nz = z + dz;
-            const nKey = key(nx, ny, nz);
-            
-            if (this.wallMap.has(nKey)) return true;
-            if (ny < BLOCK.height && nx >= 0 && nx <= BLOCK.width && nz >= 0 && nz <= BLOCK.depth) {
-                if (!this.cavityMap.has(nKey)) return true; 
+    tryPushAgent(agent, visited) {
+        if (!agent.isIdle()) return 'TRAFFIC'; 
+        if (visited.has(agent)) return 'TRAPPED'; 
+
+        visited.add(agent);
+
+        const DOWN = [[0,-1,0],[0,-1,1],[0,-1,-1],[1,-1,0],[-1,-1,0]];
+        const SIDE = [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1]];
+        const UP   = [[0,1,0],[0,1,1],[0,1,-1],[1,1,0],[-1,1,0]];
+
+        const getMoves = (dirs) => {
+            let moves = [];
+            for (const [dx, dy, dz] of dirs) {
+                const nx = agent.x + dx, ny = agent.y + dy, nz = agent.z + dz;
+                const nKey = key(nx, ny, nz);
+                if (!this.cavityMap.has(nKey) || this.wallMap.has(nKey)) continue; 
+                moves.push({ x: nx, y: ny, z: nz, occupant: this.occupancyMap.get(nKey) });
             }
-        }
-        return false;
-    }
-
-    findBestImmediateStep(agent) {
-        let bestEmptyDown = [], bestOccupiedDown = [];
-        let bestEmptySide = [], bestOccupiedSide = [];
-        let bestEmptyUp = [], bestOccupiedUp = [];
-        let isTrafficJam = false;
-
-        const DOWN = [[0, -1, 0], [0, -1, 1], [0, -1, -1], [1, -1, 0], [-1, -1, 0]];
-        const SIDE = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
-        const UP   = [[0, 1, 0], [0, 1, 1], [0, 1, -1], [1, 1, 0], [-1, 1, 0]];
-
-        const evaluateMove = (dx, dy, dz) => {
-            const nx = agent.x + dx, ny = agent.y + dy, nz = agent.z + dz;
-            const nKey = key(nx, ny, nz);
-
-            if (nKey === agent.lastNodeKey) return null; 
-            if (this.wallMap.has(nKey)) return null;     
-
-            // Reverted: Allows particles to spread on the Air layer above the cavity
-            const isAir = ny >= BLOCK.height && nx >= 0 && nx <= BLOCK.width && nz >= 0 && nz <= BLOCK.depth;
-            if (!this.cavityMap.has(nKey) && !isAir) return null; 
-            
-            if (!this.isAdjacentToSolid(nx, ny, nz) && ny < BLOCK.height) return null;
-
-            if (this.reservationMap.has(nKey)) {
-                isTrafficJam = true; 
-                return null;
-            }
-
-            if (this.occupancyMap.has(nKey)) {
-                const occupant = this.occupancyMap.get(nKey);
-                if (!occupant.isIdle()) {
-                    isTrafficJam = true;
-                    return null;
-                }
-                return { x: nx, y: ny, z: nz, key: nKey, isEmpty: false };
-            }
-
-            return { x: nx, y: ny, z: nz, key: nKey, isEmpty: true };
+            return moves.sort(() => Math.random() - 0.5); 
         };
 
-        for (const [dx, dy, dz] of DOWN) {
-            const move = evaluateMove(dx, dy, dz);
-            if (move) { move.isEmpty ? bestEmptyDown.push(move) : bestOccupiedDown.push(move); }
-        }
-        for (const [dx, dy, dz] of SIDE) {
-            const move = evaluateMove(dx, dy, dz);
-            if (move) { move.isEmpty ? bestEmptySide.push(move) : bestOccupiedSide.push(move); }
-        }
-        for (const [dx, dy, dz] of UP) {
-            const move = evaluateMove(dx, dy, dz);
-            if (move) { move.isEmpty ? bestEmptyUp.push(move) : bestOccupiedUp.push(move); }
-        }
+        const downMoves = getMoves(DOWN);
+        const sideMoves = getMoves(SIDE);
+        const upMoves = getMoves(UP);
 
-        const pickRandom = (arr) => arr.length > 0 ? arr[Math.floor(Math.random() * arr.length)] : null;
+        let hitTraffic = false;
 
-        // Reverted Priority
-        let move = pickRandom(bestEmptyDown);
-        if (move) return { move, isTrafficJam: false };
-        move = pickRandom(bestEmptySide);
-        if (move) return { move, isTrafficJam: false };
-        move = pickRandom(bestOccupiedDown);
-        if (move) return { move, isTrafficJam: false };
-        move = pickRandom(bestOccupiedSide);
-        if (move) return { move, isTrafficJam: false };
-        move = pickRandom(bestEmptyUp);
-        if (move) return { move, isTrafficJam: false };
-        move = pickRandom(bestOccupiedUp);
-        if (move) return { move, isTrafficJam: false };
+        const processPass = (moves, requiresEmpty) => {
+            for (const m of moves) {
+                if (requiresEmpty) {
+                    if (!m.occupant) {
+                        agent.beginExpansion(m.x, m.y, m.z);
+                        return 'SUCCESS';
+                    }
+                } else {
+                    if (m.occupant) {
+                        const res = this.tryPushAgent(m.occupant, visited);
+                        if (res === 'SUCCESS') {
+                            agent.beginExpansion(m.x, m.y, m.z);
+                            return 'SUCCESS';
+                        }
+                        if (res === 'TRAFFIC') hitTraffic = true;
+                    }
+                }
+            }
+            return null;
+        };
 
-        return { move: null, isTrafficJam };
+        // PRIORITY: Down > Side > Up
+        let res;
+        if ((res = processPass(downMoves, true))) return res;
+        if ((res = processPass(sideMoves, true))) return res;
+        if ((res = processPass(downMoves, false))) return res;
+        if ((res = processPass(sideMoves, false))) return res;
+        if ((res = processPass(upMoves, true))) return res;
+        if ((res = processPass(upMoves, false))) return res;
+
+        if (hitTraffic) return 'TRAFFIC';
+        return 'TRAPPED';
     }
 
     pushAgent(agent) {
-        if (!agent.isIdle()) return;
-        const result = this.findBestImmediateStep(agent);
-        
-        if (result.move) {
-            this.reservationMap.set(result.move.key, agent);
-            agent.beginExpansion(result.move.x, result.move.y, result.move.z);
-        } else if (!result.isTrafficJam) {
-            this.makeSolid(agent);
-        }
+        this.tryPushAgent(agent, new Set());
     }
 
     injectParticle(funnelNode) {
@@ -172,29 +130,17 @@
           if (blocker && blocker.isIdle()) this.pushAgent(blocker);
           return;
       }
-      
-      if (this.reservationMap.has(spawnKey)) return;
 
       const agent = this.createAgentAt(funnelNode.x, spawnY, funnelNode.z);
-      if (agent) {
-          this.pushAgent(agent);
-      }
+      if (agent) this.pushAgent(agent);
     }
 
     makeSolid(agent) {
-      if (agent.state !== SILBOT.AgentState.CONTRACTED && agent.state !== SILBOT.AgentState.SOLIDIFIED) {
-         this.reservationMap.delete(key(agent.targetX, agent.targetY, agent.targetZ));
-      }
-
       agent.solidify();
       const agentKey = key(agent.x, agent.y, agent.z);
       this.cavityMap.delete(agentKey);
       this.wallMap.add(agentKey);
-      
-      if (this.occupancyMap.get(agentKey) === agent) {
-          this.occupancyMap.delete(agentKey);
-      }
-      
+      this.occupancyMap.delete(agentKey);
       this.agents = this.agents.filter(a => a !== agent);
       this.solidifiedCount++;
 
@@ -203,9 +149,40 @@
       }
     }
 
+    shouldSolidify(agent) {
+        // 1. TOP GROUND LAYER BAN: 
+        // If the particle is on the ground layer, it MUST be free to move.
+        if (agent.y >= BLOCK.height - 2) return false;
+
+        // 2. FORCED DOWNWARD CHECK:
+        // Before checking edges, check if there is ANY valid, empty node below.
+        // If it can move down, it MUST move, not solidify.
+        const DOWN = [[0,-1,0],[0,-1,1],[0,-1,-1],[1,-1,0],[-1,-1,0]];
+        for (const [dx, dy, dz] of DOWN) {
+            const nKey = key(agent.x + dx, agent.y + dy, agent.z + dz);
+            // If the space below is a valid cavity node, NOT a wall, and NOT occupied, it MUST move!
+            if (this.cavityMap.has(nKey) && !this.wallMap.has(nKey) && !this.occupancyMap.has(nKey)) {
+                return false; 
+            }
+        }
+
+        // 3. EXTREME POSITION (EDGE) TRIGGER:
+        // Only if it cannot move down AND touches the boundary/existing wall does it freeze.
+        const SIDE = [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1]];
+        for (const [dx, dy, dz] of SIDE) {
+            const nKey = key(agent.x + dx, agent.y + dy, agent.z + dz);
+            // Touches boundary or wall -> turn grey to extend the wall layer
+            if (!this.cavityMap.has(nKey) || this.wallMap.has(nKey)) {
+                return true; 
+            }
+        }
+
+        return false; // Still in the middle of a layer, wait for the wave
+    }
+     
     update(deltaTime) {
       const scaledDeltaTime = deltaTime * this.speedMultiplier;
-
+      
       if (this.isAutoFilling && this.funnels.length > 0) {
           this.spawnTimer += scaledDeltaTime;
           if (this.spawnTimer >= 0.2) { 
@@ -214,7 +191,15 @@
           }
       }
 
+      // 1. Move all agents
       [...this.agents].forEach((a) => a.update(scaledDeltaTime));
+
+      // 2. Apply the Freezing Wave
+      [...this.agents].forEach((a) => {
+          if (this.shouldSolidify(a)) {
+              this.makeSolid(a);
+          }
+      });
     }
   }
 
