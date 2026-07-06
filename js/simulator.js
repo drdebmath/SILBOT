@@ -9,12 +9,14 @@
       this.agents = [];
       this.occupancyMap = new Map();
       this.wallMap = new Set();
+      this.targetedNodes = new Set(); // Tracks where moving agents are heading
       this.funnels = [];
       this.funnelMeshes = []; 
       this.isAutoFilling = false;
       this.spawnTimer = 0;
       this.solidifiedCount = 0;
       this.speedMultiplier = 1.0; 
+      this.simulationComplete = false; 
       
       this.logger = () => {}; 
       this.sphereGeo = new THREE.SphereGeometry(SPHERE_RADIUS, 16, 16);
@@ -43,7 +45,10 @@
       this.logger("All funnels removed.");
     }
 
-    toggleAutoFill(state) { this.isAutoFilling = state; }
+    toggleAutoFill(state) { 
+        this.isAutoFilling = state; 
+        if (state) this.simulationComplete = false; 
+    }
 
     createAgentAt(x, y, z) {
       const agentKey = key(x, y, z);
@@ -52,6 +57,41 @@
       this.occupancyMap.set(agentKey, agent);
       this.agents.push(agent);
       return agent;
+    }
+
+    injectParticle(funnelNode) {
+      const spawnY = funnelNode.y + 1;
+      const spawnKey = key(funnelNode.x, spawnY, funnelNode.z);
+      
+      if (this.wallMap.has(spawnKey) || this.targetedNodes.has(spawnKey)) return;
+
+      const occupant = this.occupancyMap.get(spawnKey);
+      
+      if (occupant) {
+          // Trigger hydraulic chain push
+          if (occupant.isIdle()) {
+              this.tryPushAgent(occupant, new Set());
+          }
+      } else {
+          // Node completely empty, spawn instantly
+          this.createAgentAt(funnelNode.x, spawnY, funnelNode.z);
+      }
+    }
+
+    makeSolid(agent) {
+      agent.solidify(); 
+      const agentKey = key(agent.x, agent.y, agent.z);
+      
+      this.cavityMap.delete(agentKey);
+      this.wallMap.add(agentKey);
+      this.occupancyMap.delete(agentKey);
+      
+      this.agents = this.agents.filter(a => a !== agent);
+      this.solidifiedCount++;
+
+      if (this.solidifiedCount % 10 === 0) {
+          this.logger(`Milestone: ${this.solidifiedCount} particles packed into the cavity.`);
+      }
     }
 
     tryPushAgent(agent, visited) {
@@ -70,120 +110,137 @@
                 const nx = agent.x + dx, ny = agent.y + dy, nz = agent.z + dz;
                 const nKey = key(nx, ny, nz);
                 if (!this.cavityMap.has(nKey) || this.wallMap.has(nKey)) continue; 
-                moves.push({ x: nx, y: ny, z: nz, occupant: this.occupancyMap.get(nKey) });
+                moves.push({ x: nx, y: ny, z: nz, key: nKey, occupant: this.occupancyMap.get(nKey) });
             }
             return moves.sort(() => Math.random() - 0.5); 
         };
 
-        const downMoves = getMoves(DOWN);
-        const sideMoves = getMoves(SIDE);
-        const upMoves = getMoves(UP);
-
-        let hitTraffic = false;
-
         const processPass = (moves, requiresEmpty) => {
             for (const m of moves) {
                 if (requiresEmpty) {
-                    if (!m.occupant) {
+                    if (!m.occupant && !this.targetedNodes.has(m.key)) {
                         agent.beginExpansion(m.x, m.y, m.z);
                         return 'SUCCESS';
                     }
                 } else {
-                    if (m.occupant) {
+                    if (m.occupant && m.occupant.isIdle()) {
                         const res = this.tryPushAgent(m.occupant, visited);
                         if (res === 'SUCCESS') {
                             agent.beginExpansion(m.x, m.y, m.z);
                             return 'SUCCESS';
                         }
-                        if (res === 'TRAFFIC') hitTraffic = true;
                     }
                 }
             }
             return null;
         };
 
-        // PRIORITY: Down > Side > Up
         let res;
-        if ((res = processPass(downMoves, true))) return res;
-        if ((res = processPass(sideMoves, true))) return res;
-        if ((res = processPass(downMoves, false))) return res;
-        if ((res = processPass(sideMoves, false))) return res;
-        if ((res = processPass(upMoves, true))) return res;
-        if ((res = processPass(upMoves, false))) return res;
+        
+        if ((res = processPass(getMoves(DOWN), true))) return res;
+        if ((res = processPass(getMoves(SIDE), true))) return res;
+        
+        if ((res = processPass(getMoves(DOWN), false))) return res;
+        if ((res = processPass(getMoves(SIDE), false))) return res;
+        
+        if ((res = processPass(getMoves(UP), true))) return res;
+        if ((res = processPass(getMoves(UP), false))) return res;
 
-        if (hitTraffic) return 'TRAFFIC';
         return 'TRAPPED';
     }
 
-    pushAgent(agent) {
-        this.tryPushAgent(agent, new Set());
-    }
+    checkTrapped(agent, visited) {
+        if (!agent.isIdle()) return 'TRAFFIC';
+        if (visited.has(agent)) return 'TRAPPED';
 
-    injectParticle(funnelNode) {
-      const spawnY = funnelNode.y + 1;
-      const spawnKey = key(funnelNode.x, spawnY, funnelNode.z);
-      
-      if (this.wallMap.has(spawnKey)) return;
+        visited.add(agent);
 
-      if (this.occupancyMap.has(spawnKey)) {
-          const blocker = this.occupancyMap.get(spawnKey);
-          if (blocker && blocker.isIdle()) this.pushAgent(blocker);
-          return;
-      }
+        // CRITICAL FIX: The radar must scan ALL 14 directions, including UP. 
+        // This prevents particles from prematurely freezing and sealing off upward-curving pockets.
+        const ALL_DIRS = [
+            [0,-1,0], [0,-1,1], [0,-1,-1], [1,-1,0], [-1,-1,0], // DOWN
+            [1,0,0], [-1,0,0], [0,0,1], [0,0,-1],               // SIDE
+            [0,1,0], [0,1,1], [0,1,-1], [1,1,0], [-1,1,0]       // UP
+        ];
 
-      const agent = this.createAgentAt(funnelNode.x, spawnY, funnelNode.z);
-      if (agent) this.pushAgent(agent);
-    }
+        let hitTraffic = false;
 
-    makeSolid(agent) {
-      agent.solidify();
-      const agentKey = key(agent.x, agent.y, agent.z);
-      this.cavityMap.delete(agentKey);
-      this.wallMap.add(agentKey);
-      this.occupancyMap.delete(agentKey);
-      this.agents = this.agents.filter(a => a !== agent);
-      this.solidifiedCount++;
+        for (const [dx, dy, dz] of ALL_DIRS) {
+            const nx = agent.x + dx, ny = agent.y + dy, nz = agent.z + dz;
+            const nKey = key(nx, ny, nz);
 
-      if (this.solidifiedCount % 10 === 0) {
-          this.logger(`Milestone: ${this.solidifiedCount} particles packed into the cavity.`);
-      }
+            if (!this.cavityMap.has(nKey) || this.wallMap.has(nKey)) continue;
+
+            const occupant = this.occupancyMap.get(nKey);
+            if (!occupant) return 'SUCCESS'; 
+
+            if (!occupant.isIdle()) {
+                hitTraffic = true;
+            } else {
+                const res = this.checkTrapped(occupant, visited);
+                if (res === 'SUCCESS') return 'SUCCESS';
+                if (res === 'TRAFFIC') hitTraffic = true;
+            }
+        }
+
+        return hitTraffic ? 'TRAFFIC' : 'TRAPPED';
     }
 
     shouldSolidify(agent) {
-        // 1. TOP GROUND LAYER BAN: 
-        // If the particle is on the ground layer, it MUST be free to move.
         if (agent.y >= BLOCK.height - 2) return false;
+        if (!agent.isIdle()) return false;
 
-        // 2. FORCED DOWNWARD CHECK:
-        // Before checking edges, check if there is ANY valid, empty node below.
-        // If it can move down, it MUST move, not solidify.
-        const DOWN = [[0,-1,0],[0,-1,1],[0,-1,-1],[1,-1,0],[-1,-1,0]];
-        for (const [dx, dy, dz] of DOWN) {
-            const nKey = key(agent.x + dx, agent.y + dy, agent.z + dz);
-            // If the space below is a valid cavity node, NOT a wall, and NOT occupied, it MUST move!
-            if (this.cavityMap.has(nKey) && !this.wallMap.has(nKey) && !this.occupancyMap.has(nKey)) {
-                return false; 
+        const state = this.checkTrapped(agent, new Set());
+        return state === 'TRAPPED';
+    }
+
+    checkIfSimulationComplete() {
+        if (this.agents.length === 0) return false;
+        if (this.agents.some(a => !a.isIdle())) return false;
+
+        let funnelsBlocked = true;
+        for (const f of this.funnels) {
+            const spawnY = f.y + 1;
+            const spawnKey = key(f.x, spawnY, f.z);
+
+            if (!this.wallMap.has(spawnKey) && !this.occupancyMap.has(spawnKey)) {
+                funnelsBlocked = false;
+                break;
+            }
+            
+            const occupant = this.occupancyMap.get(spawnKey);
+            if (occupant) {
+                if (this.checkTrapped(occupant, new Set()) === 'SUCCESS') {
+                    funnelsBlocked = false;
+                    break;
+                }
             }
         }
 
-        // 3. EXTREME POSITION (EDGE) TRIGGER:
-        // Only if it cannot move down AND touches the boundary/existing wall does it freeze.
-        const SIDE = [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1]];
-        for (const [dx, dy, dz] of SIDE) {
-            const nKey = key(agent.x + dx, agent.y + dy, agent.z + dz);
-            // Touches boundary or wall -> turn grey to extend the wall layer
-            if (!this.cavityMap.has(nKey) || this.wallMap.has(nKey)) {
-                return true; 
-            }
-        }
+        return funnelsBlocked;
+    }
 
-        return false; // Still in the middle of a layer, wait for the wave
+    forceSolidifyAll() {
+        this.logger("Cavity filled! Forcing remaining surface particles to solidify.");
+        [...this.agents].forEach((a) => {
+            this.makeSolid(a);
+        });
+        
+        this.isAutoFilling = false; 
+        this.simulationComplete = true; 
     }
      
     update(deltaTime) {
       const scaledDeltaTime = deltaTime * this.speedMultiplier;
+
+      this.targetedNodes.clear();
+      for (const a of this.agents) {
+          if (!a.isIdle()) {
+              this.targetedNodes.add(key(a.targetX, a.targetY, a.targetZ));
+          }
+      }
       
-      if (this.isAutoFilling && this.funnels.length > 0) {
+      if (this.isAutoFilling && this.funnels.length > 0 && !this.simulationComplete) {
           this.spawnTimer += scaledDeltaTime;
           if (this.spawnTimer >= 0.2) { 
             this.spawnTimer = 0;
@@ -191,15 +248,19 @@
           }
       }
 
-      // 1. Move all agents
       [...this.agents].forEach((a) => a.update(scaledDeltaTime));
 
-      // 2. Apply the Freezing Wave
       [...this.agents].forEach((a) => {
           if (this.shouldSolidify(a)) {
               this.makeSolid(a);
           }
       });
+
+      if (this.isAutoFilling && !this.simulationComplete) {
+          if (this.checkIfSimulationComplete()) {
+              this.forceSolidifyAll();
+          }
+      }
     }
   }
 
