@@ -4,14 +4,38 @@
     const btnPutFunnel = document.getElementById('btn-put-funnel');
     const btnRemoveFunnel = document.getElementById('btn-remove-funnel');
     const btnTheme = document.getElementById('btn-theme'); 
-    const speedSlider = document.getElementById('speed-slider'); // NEW
-    const speedLabel = document.getElementById('speed-label');   // NEW
+    const speedSlider = document.getElementById('speed-slider'); 
+    const speedLabel = document.getElementById('speed-label');   
     const eventLog = document.getElementById('event-log');
+    
+    // Size Buttons
+    const btnBig = document.getElementById('btn-size-big');
+    const btnSmall = document.getElementById('btn-size-small');
     
     const raycaster = new THREE.Raycaster();
     const mouse = new THREE.Vector2();
     let isAutoFilling = false;
     let isDarkMode = false;
+
+    // Check which size is currently active to highlight the correct button
+    const urlParams = new URLSearchParams(window.location.search);
+    const currentSize = urlParams.get('size') || 'big';
+    
+    if (currentSize === 'small') {
+        btnSmall.style.backgroundColor = 'var(--text-heading)';
+        btnBig.style.backgroundColor = 'var(--text-muted)';
+    } else {
+        btnBig.style.backgroundColor = 'var(--text-heading)';
+        btnSmall.style.backgroundColor = 'var(--text-muted)';
+    }
+
+    // Event Listeners to swap sizes
+    btnBig.addEventListener('click', () => {
+        if (currentSize !== 'big') window.location.search = '?size=big';
+    });
+    btnSmall.addEventListener('click', () => {
+        if (currentSize !== 'small') window.location.search = '?size=small';
+    });
 
     function logMessage(message) {
       const time = new Date().toLocaleTimeString('en-US', { hour12: false });
@@ -23,7 +47,7 @@
     }
 
     simulator.setLogger(logMessage);
-    logMessage("System initialized. Awaiting input...");
+    logMessage(`System initialized in ${currentSize.toUpperCase()} mode. Awaiting input...`);
 
     // Theme Toggle
     btnTheme.addEventListener('click', () => {
@@ -38,20 +62,17 @@
       }
     });
 
-    // NEW: Dynamic Speed Slider Logic
     speedSlider.addEventListener('input', (event) => {
         const newSpeed = parseFloat(event.target.value);
         simulator.speedMultiplier = newSpeed;
         speedLabel.innerText = `Speed: ${newSpeed}x`;
     });
 
-    // Log the speed only when the user releases the slider to prevent spamming the console
     speedSlider.addEventListener('change', (event) => {
         const newSpeed = parseFloat(event.target.value);
         logMessage(`Simulation speed set to ${newSpeed}x`);
     });
 
-    // Raycast Funnel Placement
     window.addEventListener('pointerdown', (event) => {
       if (isAutoFilling || event.target.closest('#ui-overlay')) return;
       
