@@ -1630,9 +1630,55 @@ impl Simulator {
         ahead.state != AgentState::Solidified && ahead.pos() == agent.target_pos()
     }
 
+    /// Advances the round clock by `dt` and closes every round the frame covers, in
+    /// O(1) whatever the round length. Reporting only: it never changes the run. A
+    /// non-finite or non-positive round length, or a non-finite frame time, closes no
+    /// round (and resets the clock), so a degenerate speed cannot stall `update`.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    fn advance_round_clock(&mut self, dt: f64) {
+        let duration = self.round_duration();
+        if !(duration.is_finite() && duration > 0.0) || !dt.is_finite() {
+            self.round_timer = 0.0;
+            return;
+        }
+        self.round_timer += dt.max(0.0);
+        if !self.round_timer.is_finite() {
+            self.round_timer = 0.0;
+            return;
+        }
+        // Small tolerance so a frame of exactly one round closes it (1e-9 s, or less
+        // for rounds shorter than that).
+        let tolerance = 1e-9_f64.min(duration * 1e-6);
+        let closed = ((self.round_timer + tolerance) / duration).floor();
+        if closed < 1.0 {
+            return;
+        }
+        self.round_timer = (self.round_timer - closed * duration).max(0.0);
+        if self.round_timer >= duration {
+            self.round_timer = 0.0;
+        }
+        let closed = if closed >= u64::MAX as f64 {
+            u64::MAX
+        } else {
+            closed as u64
+        };
+        // The first round gets this frame's moves; any further round the frame covers
+        // is empty, and the last one is the one reported.
+        if closed > 1 {
+            self.round_number = self.round_number.saturating_add(closed - 1);
+            self.round_expanded = 0;
+            self.round_contracted = 0;
+        }
+        self.finish_round();
+    }
+
     /// Closes the current round (see [`RoundStats`]).
     fn finish_round(&mut self) {
-        self.round_number += 1;
+        self.round_number = self.round_number.saturating_add(1);
         let mut stats = RoundStats {
             number: self.round_number,
             expanded: self.round_expanded,
@@ -2519,13 +2565,7 @@ impl Simulator {
                 self.start_pointed_expansions();
             }
             if round_running {
-                self.round_timer += dt;
-                let duration = self.round_duration();
-                // Small tolerance so a frame of exactly one round closes it.
-                while self.round_timer >= duration - 1e-9 {
-                    self.round_timer = (self.round_timer - duration).max(0.0);
-                    self.finish_round();
-                }
+                self.advance_round_clock(dt);
             }
         } else {
             let _ = self.step_discrete();

@@ -254,3 +254,76 @@ fn hold_keeps_an_expanding_agent_fully_expanded() {
     assert_eq!(a.state, AgentState::Contracting);
     assert_eq!(a.waits_for, NO_AGENT);
 }
+
+/// Runs `f` on a worker thread and fails if it takes longer than `secs` (a hang
+/// must fail the test, not stall the suite).
+fn within_seconds<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(secs))
+        .expect("did not finish: the round clock stalled the simulation")
+}
+
+/// Review finding 2: with a round shorter than the closing tolerance (1e-9 s)
+/// the round loop never ended, so the default 3D runner hung on
+/// `{"steps":10,"agent_speed":1e12,"spawn_interval":0.01}`. Rounds are
+/// reporting only and must never stall or change the run.
+#[test]
+fn tiny_rounds_do_not_stall_the_default_runner() {
+    let (rounds, spawned) = within_seconds(20, || {
+        let mut sim = Simulator::new(&SimConfig {
+            agent_speed: 1e12,
+            spawn_interval: 0.01,
+            ..SimConfig::default()
+        });
+        // As `silbot run` does: the default funnel, auto-fill on, 10 frames of 0.1 s.
+        let funnel = sim.default_funnel_pos();
+        assert!(sim.place_funnel_at_node(funnel));
+        sim.toggle_auto_fill(true);
+        for _ in 0..10 {
+            sim.update(0.1);
+        }
+        (sim.round_number(), sim.agents.len())
+    });
+    // 1 s at 1e-12 s per round: about 1e12 rounds, counted in O(1) per frame.
+    assert!(rounds > 100_000_000_000, "{rounds}");
+    assert!(spawned > 0, "the run itself must go on");
+}
+
+/// Non-finite or non-positive round durations (agent_speed 0, negative, or a
+/// zero multiplier) and non-finite frame times never close a round and never loop.
+#[test]
+fn degenerate_round_durations_are_ignored() {
+    for (speed, fall, mv) in [
+        (0.0, 5.0, 1.2),
+        (-1.0, 5.0, 1.2),
+        (1.0, 0.0, 1.2),
+        (1.0, -5.0, 1.2),
+        (f64::INFINITY, 5.0, 1.2),
+        (f64::MAX, 5.0, 1.2),
+    ] {
+        let n = within_seconds(20, move || {
+            let cells = [[5, 1, 5], [5, 2, 5], [5, 3, 5]];
+            let mut sim = Simulator::new(&SimConfig {
+                seed: 1,
+                cavity_cells: Some(cells.to_vec()),
+                agent_speed: speed,
+                fall_multiplier: fall,
+                move_multiplier: mv,
+                ..SimConfig::default()
+            });
+            let id = sim.spawn_agent_at(GridPos::new(5, 3, 5)).unwrap();
+            let _ = sim.begin_expansion(id, 5, 2, 5, true, false);
+            sim.update(0.1);
+            sim.update(f64::INFINITY);
+            sim.update(0.1);
+            sim.round_number()
+        });
+        let d = 1.0 / (speed * fall.min(mv));
+        if !(d.is_finite() && d > 0.0) {
+            assert_eq!(n, 0, "speed {speed} fall {fall} move {mv}");
+        }
+    }
+}
