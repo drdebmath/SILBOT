@@ -481,3 +481,81 @@ fn force_solidify_at_any_moment_of_an_outward_fill() {
         assert_eq!(sim.active_agent_count(), 0, "{what}");
     }
 }
+
+/// Review (suspected): under `connectivity = connected`, a planned link is
+/// checked when the chain is planned but started later. It is revalidated
+/// against the configuration at the moment it starts; a refused link breaks
+/// the chain like a solidified member. The links of a planned chain are
+/// connectivity-safe by construction (the particle behind covers the vacated
+/// node), so the test plans a chain and then moves the tail's planned
+/// destination away from everyone, which only the start-time check can catch.
+#[test]
+fn delayed_links_are_revalidated_under_connected_policy() {
+    use crate::config::ConnectivityPolicy;
+    let cells = [[5, 1, 5], [5, 2, 5], [5, 3, 5], [5, 4, 5], [9, 1, 5]];
+    let mut sim = column_sim(&cells, PushOrder::Outward);
+    let first = sim.spawn_agent_at(GridPos::new(5, 4, 5)).unwrap();
+    let second = sim.spawn_agent_at(GridPos::new(5, 3, 5)).unwrap();
+    let third = sim.spawn_agent_at(GridPos::new(5, 2, 5)).unwrap();
+    assert!(sim.trigger_push(first));
+    // The policy applies from now on; the tail's destination is now isolated.
+    sim.connectivity = ConnectivityPolicy::Connected;
+    assert_eq!(
+        sim.agents[third as usize].planned,
+        Some(GridPos::new(5, 1, 5))
+    );
+    sim.grid.clear_occupant_if(5, 1, 5, third);
+    sim.agents[third as usize].planned = Some(GridPos::new(9, 1, 5));
+    sim.grid.set_occupant(9, 1, 5, third);
+
+    for _ in 0..400 {
+        sim.update(0.05);
+        assert_no_two_particles_share_a_cell(&sim, "revalidation");
+    }
+    let t = sim.telemetry();
+    assert_eq!(t.disconnection_events, 0, "the isolated link was started");
+    assert!(t.connectivity_rejections > 0);
+    assert_eq!(sim.agents[third as usize].pos(), GridPos::new(5, 2, 5));
+    assert!(sim.agents[third as usize].planned.is_none());
+    assert_eq!(sim.grid.occupant(9, 1, 5), NO_AGENT, "reservation released");
+    // The particle behind gave up and is back on its own node, idle.
+    assert!(sim.agents[second as usize].is_idle());
+    assert_eq!(sim.agents[second as usize].pos(), GridPos::new(5, 3, 5));
+}
+
+/// While a particle is being pushed, its node shows the particle expanding into
+/// it, so the component count (a search over grid look-ups) could not reach it
+/// and reported an outward chain as disconnected; that also made the start-time
+/// link check above compare against an inflated count. Components are now
+/// counted with union-find over what each particle sees, so a four-particle
+/// outward wave stays one component, while the simultaneous order, which really
+/// splits the column, is still reported.
+#[test]
+fn outward_chain_is_not_reported_as_disconnected() {
+    use crate::config::ConnectivityPolicy;
+    let cells = [[5, 1, 5], [5, 2, 5], [5, 3, 5], [5, 4, 5], [5, 5, 5]];
+    for (order, split) in [(PushOrder::Outward, false), (PushOrder::Simultaneous, true)] {
+        let mut sim = Simulator::new(&SimConfig {
+            seed: 1,
+            cavity_cells: Some(cells.to_vec()),
+            push_order: order,
+            connectivity: ConnectivityPolicy::MayDisconnect,
+            ..SimConfig::default()
+        });
+        let first = sim.spawn_agent_at(GridPos::new(5, 5, 5)).unwrap();
+        for y in [4, 3, 2] {
+            sim.spawn_agent_at(GridPos::new(5, y, 5)).unwrap();
+        }
+        let _ = sim.trigger_push(first);
+        for _ in 0..200 {
+            sim.update(0.05);
+        }
+        let t = sim.telemetry();
+        assert_eq!(t.disconnection_events > 0, split, "{order:?}: {t:?}");
+        assert_eq!(
+            t.max_component_count,
+            if split { 2 } else { 1 },
+            "{order:?}"
+        );
+    }
+}

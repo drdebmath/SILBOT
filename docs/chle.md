@@ -263,10 +263,12 @@ how many particles expanded and contracted in each. Tests in
 `crates/silbot-core/src/push_wave_tests.rs`:
 `expansion_wave_starts_at_the_pushed_particle`,
 `no_particle_expands_without_being_pointed` (a whole fill),
-`round_status_counts_expansions_and_contractions` and four more.
+`round_status_counts_expansions_and_contractions` and the others there
+(a solidified chain member cancels its chain; rounds never stall a run).
 Differences from the fork's 3D engine: a particle follows the one move its
-rule chooses (the fork searches the candidates with backtracking), the
-connectivity guard is not applied to planned links, a frame is not split into
+rule chooses (the fork searches the candidates with backtracking), under the
+connected policy each planned link is checked again when it starts, a
+solidified chain member cancels the rest of its chain, a frame is not split into
 sub-steps (that would change the recorded runs), and the whole-fill test uses
 the cavity of `fixtures/small_cavity_fill.json`, because the default tunnel
 does not complete in either order on this engine.

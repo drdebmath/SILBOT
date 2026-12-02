@@ -1057,69 +1057,67 @@ impl Simulator {
             return 1;
         }
 
-        let mut visited = vec![false; self.agents.len()];
-        let mut queue = VecDeque::new();
-        let mut components = 0usize;
-
-        for &start_id in &self.active_ids {
-            if visited[start_id as usize] {
-                continue;
+        // Union-find over the adjacencies each particle sees from its own nodes. An
+        // edge counts when either end sees the other: under `PushOrder::Outward` the
+        // node of a particle that is being pushed shows the particle expanding into it,
+        // so only the pushed particle's own look-ups find its neighbours.
+        let mut parent: Vec<u32> = (0..self.agents.len() as u32).collect();
+        fn root(parent: &mut [u32], mut x: u32) -> u32 {
+            while parent[x as usize] != x {
+                let up = parent[parent[x as usize] as usize];
+                parent[x as usize] = up;
+                x = up;
             }
-            components += 1;
-            visited[start_id as usize] = true;
-            queue.push_back(start_id);
+            x
+        }
 
-            while let Some(u) = queue.pop_front() {
-                let agent = &self.agents[u as usize];
-                let mut probe_positions = [agent.pos(); 2];
-                let mut probe_len = 1usize;
+        for &u in &self.active_ids {
+            let agent = &self.agents[u as usize];
+            let mut probe_positions = [agent.pos(); 2];
+            let mut probe_len = 1usize;
 
-                if let Some((mid, _old_p, new_p)) = moved {
-                    if u == mid {
-                        probe_positions[0] = new_p;
-                    } else if agent.state == AgentState::Expanding
-                        && agent.target_pos() != agent.pos()
-                    {
-                        probe_positions[1] = agent.target_pos();
-                        probe_len = 2;
-                    }
+            if let Some((mid, _old_p, new_p)) = moved {
+                if u == mid {
+                    probe_positions[0] = new_p;
                 } else if agent.state == AgentState::Expanding && agent.target_pos() != agent.pos()
                 {
                     probe_positions[1] = agent.target_pos();
                     probe_len = 2;
                 }
+            } else if agent.state == AgentState::Expanding && agent.target_pos() != agent.pos() {
+                probe_positions[1] = agent.target_pos();
+                probe_len = 2;
+            }
 
-                for &p in &probe_positions[..probe_len] {
-                    for npos in hcp_neighbors(p) {
-                        let nbr_id = if let Some((mid, old_p, new_p)) = moved {
-                            if npos == new_p {
-                                Some(mid)
-                            } else if npos == old_p {
-                                None
-                            } else {
-                                let occ = self.grid.occupant(npos.x, npos.y, npos.z);
-                                if occ != NO_AGENT && occ != mid {
-                                    Some(occ)
-                                } else {
-                                    None
-                                }
-                            }
+            for &p in &probe_positions[..probe_len] {
+                for npos in hcp_neighbors(p) {
+                    let nbr_id = if let Some((mid, old_p, new_p)) = moved {
+                        if npos == new_p {
+                            Some(mid)
+                        } else if npos == old_p {
+                            None
                         } else {
                             let occ = self.grid.occupant(npos.x, npos.y, npos.z);
-                            if occ != NO_AGENT {
+                            if occ != NO_AGENT && occ != mid {
                                 Some(occ)
                             } else {
                                 None
                             }
-                        };
+                        }
+                    } else {
+                        let occ = self.grid.occupant(npos.x, npos.y, npos.z);
+                        if occ != NO_AGENT {
+                            Some(occ)
+                        } else {
+                            None
+                        }
+                    };
 
-                        if let Some(v) = nbr_id {
-                            if v != u
-                                && !visited[v as usize]
-                                && self.agents[v as usize].state != AgentState::Solidified
-                            {
-                                visited[v as usize] = true;
-                                queue.push_back(v);
+                    if let Some(v) = nbr_id {
+                        if v != u && self.agents[v as usize].state != AgentState::Solidified {
+                            let (a, b) = (root(&mut parent, u), root(&mut parent, v));
+                            if a != b {
+                                parent[a.max(b) as usize] = a.min(b);
                             }
                         }
                     }
@@ -1127,6 +1125,15 @@ impl Simulator {
             }
         }
 
+        let mut seen = vec![false; self.agents.len()];
+        let mut components = 0usize;
+        for &u in &self.active_ids {
+            let r = root(&mut parent, u) as usize;
+            if !seen[r] {
+                seen[r] = true;
+                components += 1;
+            }
+        }
         components
     }
 
@@ -1615,6 +1622,15 @@ impl Simulator {
                 continue;
             };
             if ahead.is_idle() && ahead.pos() == behind.target_pos() {
+                // The link was checked when the chain was planned; under the connected
+                // policy it is checked again against the configuration of now.
+                if matches!(self.connectivity, ConnectivityPolicy::Connected)
+                    && !self.move_preserves_connectivity(ahead_id, target)
+                {
+                    self.connectivity_rejections += 1;
+                    self.break_chain(ahead_id);
+                    continue;
+                }
                 self.start_expansion(ahead_id, target, ahead.planned_falling, ahead.waits_for);
             }
         }
