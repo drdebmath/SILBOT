@@ -21,6 +21,8 @@ Tracked as MCP `sim_tasks` (`simulator="silbot"`):
 6. **`shape:holes,simply-connected` & `connectivity:connected,may-disconnect`:** General 2D/3D target shapes with hole detection, connected-component tracking, and connectivity-preservation move guards (including amoebot head/tail expansion).
 
 ## Visual Plan (Fable Tasks S1–S8, aligned to LCMmodel)
+**Status (2 Dec 2026): S1–S8 implemented (hub `sim_tasks` S#58–S#62).** The page is built on the vendored kit; the checks are `scripts/{kit,tokens,ui,responsive,embed,docs}-check.mjs` and `scripts/gen-flowcharts.mjs --check`. Not drawn, because the core does not expose them: the individual contenders of a conflict, a clickable hole cycle, a preview of the bond a move would break, pin dots on a particle's faces. An expanded particle is still the stretch pose, not a capsule.
+
 SILBOT already shares LCM's `.panel`/`.btn`/`.keep` chrome, making it the fastest first adopter of `web/kit/`:
 - **S1–S2:** Vendor `web/kit/{tokens.css,chrome.css,icons.js}`, add `system → light → dark` (`silbot-theme`), replace Unicode/emoji icons with `data-icon`, drive WebGL2 clear/fog/structure/wall/cavity/particle colours from CSS token uniforms so dark mode renders legibly.
 - **S3–S5:** Align view tools column + 48 px view cube, split `#settings` (model) from `#view_panel` (cutaway/structure), declarative `web/settings.js` via `settings-kit.js`, `#overlay2d` projected labels/rings + 12-neighbour local view + 4-beat per-turn inspection.
