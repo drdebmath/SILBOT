@@ -1,5 +1,6 @@
 //! Planar model tests: the hand-worked example, rule/model legality,
-//! invariants, LESC/CHLE equivalence, and recorded deviations from Theorem 5.1.
+//! invariants, LESC/CHLE equivalence, and the recorded runs that end outside
+//! Theorem 5.1's conclusion (each through the line-9 fallback).
 
 use super::lattice::{dir_between, distance, Hex, DIRS};
 use super::rules::Rule;
@@ -308,12 +309,14 @@ fn runs_are_reproducible_from_the_seed() {
     assert_eq!(a, b);
 }
 
-// ------------------------------------------------------- known deviations
-// These runs end in a state that Theorem 5.1 says cannot happen. They are
-// kept as fixtures so a future change to the rules or the model shows up
-// here. See docs/chle.md, section 6.
+// ------------------------------------------------------- outcomes A, B, C
+// These runs end in a state that Theorem 5.1 says its executions do not
+// reach. Each passes through the line-9 fallback (two or more `in` nodes in a
+// three-node arc, which the paper excludes), so they are outcomes of this
+// implementation's choices, not counterexamples. Kept as fixtures so a future
+// change to the rules or the model shows up here. See docs/chle.md, section 6.
 
-/// Deviation A: a hole node is left next to the leader team. Line 1's Π test
+/// Outcome A: a hole node is left next to the leader team. Line 1's Π test
 /// only looks at contracted particles, so the leaders stop; every other
 /// neighbour of the hole is already expanded elsewhere.
 #[test]
@@ -336,7 +339,7 @@ fn deviation_hole_left_next_to_leaders() {
     }
 }
 
-/// Deviation B: compaction succeeds but several isolated contracted
+/// Outcome B: compaction succeeds but several isolated contracted
 /// particles remain; each sees no other contracted particle within 2 hops
 /// and so considers itself a complete leader team.
 #[test]
@@ -354,9 +357,10 @@ fn deviation_isolated_leaders() {
         .all(|a| st.contracted.iter().all(|b| a == b || distance(*a, *b) > 2)));
 }
 
-/// Deviation C: a livelock. One particle shuttles between two nodes of a
+/// Outcome C: a livelock. One particle shuttles between two nodes of a
 /// pocket forever: moving into the `in` node encloses the node it left,
-/// which becomes `in`, so line 5 sends it back. Contradicts P3 (H acyclic).
+/// which becomes `in`, so line 5 sends it back (P3's argument assumes each
+/// contraction removes an `in` node).
 #[test]
 fn deviation_livelock_two_node_pocket() {
     let mut o = opts(Algo::Chle, Sched::Sequential, 8);
@@ -589,4 +593,45 @@ fn delay_is_range_checked() {
     o.delay = MAX_DELAY;
     let st = sim("ring6", o).run(None);
     assert!(st.success(), "{}", st.verdict());
+}
+
+/// Review finding 8: docs/chle.md section 6 presents A, B and C as outcomes of
+/// this implementation, and names the line-9 fallback (a case the paper
+/// excludes) for each with the count its run gives.
+#[test]
+fn section6_names_the_line9_fallback_of_each_run() {
+    let doc = include_str!("../../../../docs/chle.md");
+    let section = doc
+        .split("## 6. ")
+        .nth(1)
+        .and_then(|s| s.split("## 7. ").next())
+        .expect("section 6");
+    assert!(
+        !section.contains("contradicts"),
+        "section 6 must not claim a contradiction"
+    );
+    assert!(section.contains("not** counterexamples"));
+    let runs: [(&str, &str, Sched, u64, u64); 3] = [
+        ("**A.", "hex3-hole7", Sched::Sequential, 42, 0),
+        ("**B.", "annulus", Sched::Async, 4, 0),
+        ("**C.", "random:150,15,2", Sched::Sequential, 8, 60),
+    ];
+    for (label, spec_s, sched, seed, max_rounds) in runs {
+        let mut o = opts(Algo::Chle, sched, seed);
+        o.record = false;
+        o.max_rounds = max_rounds;
+        let st = sim(spec_s, o).run(None);
+        assert!(
+            st.line9_anomalies > 0,
+            "{label} passes through the fallback"
+        );
+        let case = section
+            .split(label)
+            .nth(1)
+            .and_then(|s| s.split("\n\n").next())
+            .unwrap_or_else(|| panic!("{label} missing"));
+        let n = st.line9_anomalies;
+        let want = format!("Line-9 fallback: {n} time");
+        assert!(case.contains(&want), "{label}: expected '{want}'");
+    }
 }

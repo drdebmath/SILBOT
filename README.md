@@ -93,7 +93,7 @@ cargo build --release -p silbot-cli
 echo '{"planar": {"spec": "ring6", "sched": "seq", "seed": 1}}' | ./target/release/silbot run
 ```
 
-[docs/chle.md](docs/chle.md) has the model, the rule-to-code map, the results and the runs that deviate from Theorem 5.1, with the commands that reproduce them.
+[docs/chle.md](docs/chle.md) has the model, the rule-to-code map, the results and the runs that end outside Theorem 5.1's conclusion (each through the line-9 fallback, which the paper excludes), with the commands that reproduce them.
 
 ### Build & verify from source
 

@@ -135,4 +135,4 @@ Each sphere and funnel instance packs into 15 `f32` values (60 bytes):
 
 ## 8. The planar paper model (`planar/`)
 
-A separate model, not part of the 3D simulator: the SILBOT model of D'Angelo, D'Emidio, Das, Navarra and Prencipe (AAMAS 2020) on the triangular lattice, with Algorithms LESC and CHLE, adapted from sohilthakur11/SILBOT-xx. It has its own seeded generator (`planar::rng`, SplitMix64, as in the fork) so the recorded runs of `docs/chle.md` reproduce exactly. See `docs/chle.md` for the model, the rule-to-code map, the CLI and the known deviations from Theorem 5.1.
+A separate model, not part of the 3D simulator: the SILBOT model of D'Angelo, D'Emidio, Das, Navarra and Prencipe (AAMAS 2020) on the triangular lattice, with Algorithms LESC and CHLE, adapted from sohilthakur11/SILBOT-xx. It has its own seeded generator (`planar::rng`, SplitMix64, as in the fork) so the recorded runs of `docs/chle.md` reproduce exactly. See `docs/chle.md` for the model, the rule-to-code map, the CLI and the runs that end outside Theorem 5.1's conclusion through the line-9 fallback (section 6).

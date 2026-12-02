@@ -483,6 +483,10 @@ function updateStatus() {
       : st.finish === "limit" ? `Stopped at the round limit without settling (${st.verdict}).`
         : st.finish === "step-limit" ? `Stopped at the step limit (${st.verdict}).`
           : `Settled, but not as Theorem 5.1 predicts: ${describeFailure(st)}.`;
+    // The line-9 fallback is a case the paper excludes (docs/chle.md, section 6).
+    if (st.line9_anomalies > 0) {
+      verdict.textContent += ` Line-9 fallback used ${st.line9_anomalies} time${st.line9_anomalies === 1 ? "" : "s"} (two or more hole nodes in a three-node arc, a case the paper excludes).`;
+    }
   }
   const replay = $("replay");
   replay.max = String(furthest);

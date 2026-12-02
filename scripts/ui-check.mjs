@@ -515,6 +515,23 @@ if (await openSim("web/planar.html?shape=hex3-hole7&seed=3")) {
   st = await P("s.stats()");
   check("planar: the run ends with a verdict in words", ended && st.finished && (await shown("hud_verdict")) && (await text("hud_verdict")).length > 20, `${st.verdict}: ${ended ? await text("hud_verdict") : "not ended"}`);
 
+  // the sequential scheduler: a Look and its Act are two steps, one right after the other;
+  // outcome A of docs/chle.md section 6 (seq, seed 42) names the line-9 fallback at the end
+  await P("s.settings.set('sched', 'seq')");
+  await P("s.settings.set('seed', 42)");
+  let look = null;
+  for (let k = 0; k < 200 && !(look && look.kind === "look" && look.decision !== null); k++) {
+    await P("s.step(1)");
+    look = await P("s.lastEvent()");
+  }
+  const before = await P("s.stats().events");
+  await P("s.step(1)");
+  const act = await P("s.lastEvent()");
+  check("planar: in seq one step is the Look, the next its Act", look.i === before - 1 && act.i === before && (await P("s.stats().events")) === before + 1 && act.p === look.p && act.kind !== "look", JSON.stringify([look, act]));
+  await P("s.runToEnd()");
+  await until("window.silbot.state === 'ended'", 30000);
+  check("planar: outcome A's verdict names the line-9 fallback (4 times)", /Line-9 fallback used 4 times/.test(await text("hud_verdict")), await text("hud_verdict"));
+
   // settings start a new run, and the address follows them
   await P("s.settings.set('seed', 9)");
   check("planar: a setting starts a new run", (await P("s.stats().events")) === 0 && (await P("s.state")) === "ready");

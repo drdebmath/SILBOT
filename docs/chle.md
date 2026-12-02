@@ -137,7 +137,7 @@ Tests: `ring6_initial_observations_match_hand_trace`, `ring6_first_step_is_legal
    holes (table below), but it is not what the paper says.
 3. **The Π test in line 1** is applied to the visible set
    N1(p,c) ∪ N2(p) ∪ {p} only, as printed: `in` nodes are not part of it.
-   Deviation A below follows directly from this.
+   Outcome A of section 6 depends on this.
 4. **Tie-breaking** where the pseudocode says "expand toward q" with several
    candidates: first candidate in the particle's own (random) frame.
 
@@ -173,44 +173,64 @@ invariant: about 1,400 runs across presets, random shapes, both schedulers,
 both contract rules and delays up to 10. The checker is itself tested on a
 deliberately disconnecting move.
 
-## 6. Deviations from Theorem 5.1 (to discuss)
+## 6. Runs that end outside Theorem 5.1's conclusion (outcomes of this implementation)
 
-Each is a fixture in `planar/tests.rs`, so any change to the rules shows up.
+These three runs are reproducible outcomes of this implementation and of its
+interpretation choices (section 4). They are **not** counterexamples to
+Theorem 5.1: each of them passes through the **line-9 fallback**, a state the
+paper's argument excludes. Line 9 of Algorithm 2 assumes that a particle whose
+N1(p,ic) is a connected arc of three nodes has at most one `in` node among
+them; in these runs some particle has two or more (several interior
+neighbours). The pseudocode says nothing for that case, so this implementation
+falls back to the first `in` node in the particle's own frame and counts the
+case (`line9_anomalies` in the status, "line 9 saw >1 hole node" on screen).
+From the first fallback on, the run is outside what the theorem speaks about.
+What the runs do show is where the conference version's rules, read with our
+choices, lead once such a state is reached; whether the paper's model can
+reach it at all is open (see the end of this section). Each run is a fixture
+in `planar/tests.rs` (`deviation_*`), so any change to the rules or the model
+shows up, and the line-9 counts below are checked against the runs
+(`section6_names_the_line9_fallback_of_each_run`).
 
 **A. A hole left next to the leaders** — `silbot run hex3-hole7 --sched seq --seed 42 --final`.
-Three mutually adjacent contracted particles sit beside the last hole node.
-Each sees exactly those three contracted particles within two hops, so line 1's
-Π test says "done" and it stops. Every other neighbour of the hole is already
-expanded toward an occupied node and committed. No particle is enabled, yet
-the configuration is not simply connected, which contradicts property P1
-("every vertex not in Π has an outgoing expansion edge").
+Line-9 fallback: 4 times. The run settles (no particle is enabled) with three
+mutually adjacent contracted particles beside the last hole node. Each of them
+sees exactly those three contracted particles within two hops, so line 1's Π
+test, applied to the visible contracted set only (choice 3), says "done", and
+every other neighbour of the hole is already expanded toward an occupied node.
+The final configuration still has a hole, a state that property P1 ("every
+vertex not in Π has an outgoing expansion edge") rules out for the executions
+the theorem covers.
 
-**B. Isolated leaders** — `silbot run annulus --seed 4 --final`.
-Compaction succeeds, but three contracted particles remain far apart. A
-particle that contracts into a hole node is usually surrounded only by
-expanded particles, so it sees no other contracted particle within two hops
-and considers itself a complete leader team. This can happen in several
-places at once.
+**B. Isolated leaders** — `silbot run annulus --seed 4 --final` (async).
+Line-9 fallback: 19 times. Compaction succeeds (no hole node is left), but
+three contracted particles remain far apart. A particle that contracts into a
+hole node is often surrounded only by expanded particles, so it sees no other
+contracted particle within two hops and, by the same visible-set Π test
+(choice 3), considers itself a complete leader team; this happens in several
+places in one run.
 
 **C. Livelock** — `silbot run random:150,15,2 --sched seq --seed 8 --max-rounds 60`.
-One particle shuttles forever between two nodes of a pocket: contracting into
-the `in` node encloses the node it just left, which becomes `in`, and line 5
-sends it back. This contradicts property P3 (the configuration graph H is
-acyclic): the termination bound assumes each contraction removes an `in` node,
-but here each contraction also creates one.
+Line-9 fallback: 1 time. One particle shuttles between two nodes of a pocket
+until the round limit: contracting into the `in` node encloses the node it
+just left, which the exterior oracle then labels `in` (walls = occupied,
+choice 1), and line 5 sends it back. The theorem's termination argument
+(property P3, the configuration graph H is acyclic) relies on each
+contraction removing an `in` node; in this run each contraction also creates
+one.
 
-**Line 9 assumption.** The paper says a particle with a connected three-node
-N1(p,ic) cannot have two `in` neighbours. Reachable configurations with two
-were observed (e.g. 4 times in `hex3-hole7 --sched seq --seed 42`); the code
-takes the first one and counts the case (`line9_anomalies`).
-
-Possible explanations to check against the IEEE Access version: a different
-Π test in line 1 (e.g. including `in` nodes), a different notion of hole
-boundary for expanded particles, or extra rules omitted from the conference
+**The line-9 fallback in general.** Reachable configurations with two or more
+`in` nodes among a three-node arc were observed in many runs, not only these
+three; the code always takes the first one and counts the case. Questions to
+settle against the IEEE Access version: whether such states are reachable in
+the paper's model at all (or only with our exterior oracle and hole
+boundary), what line 9 should do in them, whether the Π test of line 1
+includes `in` nodes, and whether rules were left out of the conference
 version.
 
 All three open on the page with the same settings, for instance
-`web/planar.html?shape=hex3-hole7&sched=seq&seed=42`, then "To the end".
+`web/planar.html?shape=hex3-hole7&sched=seq&seed=42`, then "To the end"; the
+verdict at the end says how many times the line-9 fallback was used.
 
 ## 7. What the adaptation changed
 
