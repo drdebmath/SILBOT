@@ -29,6 +29,12 @@ impl Rng {
         (self.next_u64() % n as u64) as usize
     }
 
+    /// Uniform integer in `0..n` (n > 0), in u64 on every target. Draws the same
+    /// value as [`Self::below`] for the same `n`.
+    pub fn below_u64(&mut self, n: u64) -> u64 {
+        self.next_u64() % n
+    }
+
     /// Fisher–Yates shuffle.
     pub fn shuffle<T>(&mut self, items: &mut [T]) {
         for i in (1..items.len()).rev() {

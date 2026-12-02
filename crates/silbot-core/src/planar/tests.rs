@@ -53,7 +53,8 @@ fn ring6_initial_observations_match_hand_trace() {
 #[test]
 fn ring6_first_step_is_legal() {
     let mut s = sim("ring6", opts(Algo::Chle, Sched::Sequential, 1));
-    s.step(); // Look + Act of the first particle in the fair order
+    s.step(); // Look of the first particle in the fair order...
+    s.step(); // ...and its Act, the next event
     let log = s.log().to_vec();
     assert!(matches!(
         log[0].kind,
@@ -396,7 +397,8 @@ fn walls_contracted_relabels_holes() {
         1,
         "all contracted at the start: the hole is still a hole"
     );
-    s.step();
+    s.step(); // Look
+    s.step(); // Act: the expansion
     assert!(
         s.hole_set().is_empty(),
         "after one expansion the hole leaks through the expanded node"
@@ -500,4 +502,91 @@ fn recording_rounds_does_not_change_the_run() {
 #[test]
 fn line_and_dirs_sanity() {
     assert_eq!(DIRS.len(), 6);
+}
+
+// ------------------------------------------------------- review fixes (adapt-fork-chle)
+
+/// Review finding 4: one `step()` is one scheduler event in both schedulers, so
+/// `--max-steps N` stops after exactly N events and the page's `seek(k)` lands
+/// on event k. In the sequential scheduler a particle's Look and Act are still
+/// two consecutive events (nothing runs in between).
+#[test]
+fn seq_scheduler_counts_look_and_act_as_separate_steps() {
+    // ring6, seed 1: the first particle looks and expands (docs/chle.md section 3).
+    for n in 1..=4u64 {
+        let mut o = opts(Algo::Chle, Sched::Sequential, 1);
+        o.max_steps = n;
+        let mut s = sim("ring6", o);
+        let st = s.run(None);
+        assert_eq!(st.events, n, "--max-steps {n}");
+        assert_eq!(st.finish, Finish::StepLimit);
+    }
+    for sched in [Sched::Sequential, Sched::Async] {
+        let mut full = sim("hex3-hole7", opts(Algo::Chle, sched, 42));
+        full.run(None);
+        let log = full.log().to_vec();
+        // Stepping k times gives exactly k events, and the same ones as the full run.
+        let mut s = sim("hex3-hole7", opts(Algo::Chle, sched, 42));
+        for k in 1..=log.len() as u64 {
+            assert!(s.step(), "{sched:?} event {k}");
+            assert_eq!(s.events(), k, "{sched:?}");
+            assert_eq!(
+                s.last_event().unwrap().to_json(),
+                log[k as usize - 1].to_json(),
+                "{sched:?}"
+            );
+        }
+        assert!(!s.step());
+        if sched == Sched::Sequential {
+            // A Look that decides to act is followed at once by that particle's Act.
+            for w in log.windows(2) {
+                if let EventKind::Look { decision: Some(_) } = w[0].kind {
+                    assert_eq!(w[1].particle, w[0].particle);
+                    assert!(!matches!(w[1].kind, EventKind::Look { .. }));
+                }
+            }
+        }
+    }
+}
+
+/// Review finding 5: coordinates far apart must not wrap into neighbours, and
+/// the exterior flood fill must not be asked for an enormous grid.
+#[test]
+fn extreme_coordinates_are_rejected() {
+    for text in [
+        "2147483647,0 -2147483648,0",
+        "1073741824,0",
+        "0,-2147483648",
+        "1048577,0 1048576,0",
+    ] {
+        let nodes = spec::parse(text).unwrap();
+        let err = spec::validate(&nodes).expect_err(text);
+        assert!(err.contains("coordinate"), "{text}: {err}");
+        assert!(PlanarSim::new(nodes, opts(Algo::Chle, Sched::Async, 1)).is_err());
+    }
+    // A diagonal line whose bounding box is too large for the flood fill.
+    let diag: Vec<Hex> = (0..2100).map(|i| (i, -i)).collect();
+    let err = spec::validate(&diag).expect_err("box");
+    assert!(err.contains("bounding box"), "{err}");
+    // In range and small: fine.
+    let edge = spec::parse("1048576,0 1048575,0 -1048576,1048576").unwrap();
+    assert!(spec::validate(&edge[..2]).is_ok());
+}
+
+/// Review finding 6: `delay` is range-checked at construction (every entry
+/// point builds a `PlanarSim`), and `k + 1` is computed in u64 (it wrapped to 0
+/// on wasm32 at u32::MAX and trapped).
+#[test]
+fn delay_is_range_checked() {
+    use super::sim::MAX_DELAY;
+    for bad in [MAX_DELAY + 1, u32::MAX] {
+        let mut o = opts(Algo::Chle, Sched::Async, 1);
+        o.delay = bad;
+        let err = PlanarSim::new(spec::parse("ring6").unwrap(), o).err();
+        assert!(err.is_some_and(|e| e.contains("delay")), "delay {bad}");
+    }
+    let mut o = opts(Algo::Chle, Sched::Async, 1);
+    o.delay = MAX_DELAY;
+    let st = sim("ring6", o).run(None);
+    assert!(st.success(), "{}", st.verdict());
 }

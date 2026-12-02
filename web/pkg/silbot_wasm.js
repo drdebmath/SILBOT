@@ -481,7 +481,8 @@ export class PlanarEngine {
     /**
      * spec: preset | random:N,H,SEED | ASCII art | "q,r q,r ...".
      * algo: chle|lesc · sched: async|seq · walls: occupied|contracted ·
-     * contract: any-empty|in-only · delay: async Act deferral (0 = none).
+     * contract: any-empty|in-only · delay: async Act deferral, a whole number
+     * 0..=`MAX_DELAY` (0 = none); anything else is an error, never a trap.
      * @param {string} spec_text
      * @param {string} algo
      * @param {string} sched
@@ -510,7 +511,8 @@ export class PlanarEngine {
         return this;
     }
     /**
-     * Replay: rebuild from the start and advance to event index `target`.
+     * Replay: rebuild from the start and advance to event index `target`: after
+     * it, `events() == target` (one `step` is one event in both schedulers).
      * Runs are deterministic from the seed, so this reproduces the same history.
      * @param {number} target
      */

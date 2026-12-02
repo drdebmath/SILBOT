@@ -7,7 +7,7 @@ use wasm_bindgen::prelude::*;
 use silbot_core::planar::json::{esc, hex as jhex};
 use silbot_core::planar::lattice::{Hex, DIRS};
 use silbot_core::planar::rules::LocalAction;
-use silbot_core::planar::sim::{Action, Options as PlanarOptions, PlanarSim};
+use silbot_core::planar::sim::{Action, Options as PlanarOptions, PlanarSim, MAX_DELAY};
 use silbot_core::planar::view::offsets;
 use silbot_core::planar::{spec, Algo, ContractRule, Sched, Walls};
 
@@ -36,8 +36,10 @@ pub struct PlanarEngine {
 impl PlanarEngine {
     /// spec: preset | random:N,H,SEED | ASCII art | "q,r q,r ...".
     /// algo: chle|lesc · sched: async|seq · walls: occupied|contracted ·
-    /// contract: any-empty|in-only · delay: async Act deferral (0 = none).
+    /// contract: any-empty|in-only · delay: async Act deferral, a whole number
+    /// 0..=`MAX_DELAY` (0 = none); anything else is an error, never a trap.
     #[wasm_bindgen(constructor)]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub fn new(
         spec_text: &str,
         algo: &str,
@@ -45,7 +47,7 @@ impl PlanarEngine {
         seed: f64,
         walls: &str,
         contract: &str,
-        delay: u32,
+        delay: f64,
     ) -> Result<PlanarEngine, JsValue> {
         let err = |m: String| JsValue::from_str(&m);
         let nodes = spec::parse(spec_text).map_err(err)?;
@@ -59,7 +61,14 @@ impl PlanarEngine {
         opts.contract = ContractRule::parse(contract)
             .ok_or_else(|| err(format!("unknown contract option {contract}")))?;
         opts.seed = seed as u64;
-        opts.delay = delay;
+        if !(delay.is_finite() && delay >= 0.0 && delay.fract() == 0.0)
+            || delay > f64::from(MAX_DELAY)
+        {
+            return Err(err(format!(
+                "delay must be a whole number between 0 and {MAX_DELAY} (got {delay})"
+            )));
+        }
+        opts.delay = delay as u32;
         let sim = PlanarSim::new(nodes.clone(), opts.clone()).map_err(err)?;
         Ok(PlanarEngine { nodes, opts, sim })
     }
@@ -92,7 +101,8 @@ impl PlanarEngine {
         k
     }
 
-    /// Replay: rebuild from the start and advance to event index `target`.
+    /// Replay: rebuild from the start and advance to event index `target`: after
+    /// it, `events() == target` (one `step` is one event in both schedulers).
     /// Runs are deterministic from the seed, so this reproduces the same history.
     pub fn seek(&mut self, target: f64) {
         let target = target.max(0.0) as u64;

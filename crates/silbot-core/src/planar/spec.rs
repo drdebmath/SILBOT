@@ -229,14 +229,44 @@ fn parse_coords(s: &str) -> Result<Vec<Hex>, String> {
     Ok(out)
 }
 
-/// Basic validity: no duplicates, and connected (the paper's precondition).
+/// Largest |q| and |r| of a node. Keeps all lattice arithmetic (neighbours,
+/// drawing, the flood fill's margin) far from i32 overflow.
+pub const MAX_COORD: i32 = 1 << 20;
+
+/// Largest bounding box (in nodes, with the flood fill's one-node margin) the
+/// exterior oracle may scan.
+pub const MAX_BOX_NODES: i64 = 1 << 22;
+
+/// Basic validity: coordinates in range and a bounding box the exterior oracle
+/// can scan, no duplicates, and connected (the paper's precondition).
 pub fn validate(nodes: &[Hex]) -> Result<(), String> {
+    if nodes.is_empty() {
+        return Err("configuration is empty".into());
+    }
+    if let Some(h) = nodes
+        .iter()
+        .find(|h| h.0.unsigned_abs() > MAX_COORD as u32 || h.1.unsigned_abs() > MAX_COORD as u32)
+    {
+        return Err(format!(
+            "coordinate out of range: {h:?} (|q| and |r| must be at most {MAX_COORD})"
+        ));
+    }
+    let (q0, q1, r0, r1) = nodes.iter().fold(
+        (i64::MAX, i64::MIN, i64::MAX, i64::MIN),
+        |(q0, q1, r0, r1), h| {
+            let (q, r) = (i64::from(h.0), i64::from(h.1));
+            (q0.min(q), q1.max(q), r0.min(r), r1.max(r))
+        },
+    );
+    let box_nodes = (q1 - q0 + 3) * (r1 - r0 + 3);
+    if box_nodes > MAX_BOX_NODES {
+        return Err(format!(
+            "configuration too spread out: its bounding box has {box_nodes} nodes (at most {MAX_BOX_NODES})"
+        ));
+    }
     let set: BTreeSet<Hex> = nodes.iter().copied().collect();
     if set.len() != nodes.len() {
         return Err("configuration lists the same node twice".into());
-    }
-    if nodes.is_empty() {
-        return Err("configuration is empty".into());
     }
     let mut seen = BTreeSet::from([nodes[0]]);
     let mut stack = vec![nodes[0]];

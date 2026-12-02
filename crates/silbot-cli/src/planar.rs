@@ -33,13 +33,15 @@ usage:
 SPEC     preset name | random:N,H,SEED | file:PATH | \"q,r q,r ...\"
          (file:PATH only as a command-line argument, never in a JSON request)
 options  --algo chle|lesc            (default chle)
-         --sched async|seq           (default async: Look and Act are separate events)
+         --sched async|seq           (default async; both count Look and Act as separate
+                                     events, and seq runs a particle's Act right after its Look)
          --seed N                    (default 1; orientations + schedule)
          --walls occupied|contracted (default occupied: what bounds a hole)
          --contract any-empty|in-only (default any-empty: when an expanded particle contracts)
-         --delay K                   (async only, default 0: defer each Act with prob. K/(K+1))
+         --delay K                   (async only, 0..=1000, default 0: defer each Act with prob. K/(K+1))
          --max-rounds N              (default 4n^2+100)
-         --max-steps N               (default none: stop after N scheduler events, Looks + Acts)
+         --max-steps N               (default none: stop after exactly N scheduler events, each Look
+                                     and each Act one event; in seq a run may stop between the two)
 run      --trace FILE                every event, per-round status and final status as JSON
          --rounds FILE               per-round compaction status as CSV
          --progress                  print the per-round compaction status

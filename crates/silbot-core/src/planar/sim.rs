@@ -2,7 +2,9 @@
 //!
 //! * A particle is contracted (one node) or expanded (one node + one edge).
 //! * An activation is Look (sense the 2-hop view, decide) then Act (perform).
-//!   - `Sequential` scheduler: Look and Act are atomic, one particle at a time.
+//!   - `Sequential` scheduler: Look and Act are atomic, one particle at a time:
+//!     a particle's Act is the event right after its Look, with nothing in
+//!     between. Each is still its own event (one `step()`), as in the trace.
 //!   - `Async` scheduler: Look and Act are separate events; other particles
 //!     may act in between, so a particle can act on a stale view. This is the
 //!     paper's non-atomic asynchrony.
@@ -90,7 +92,12 @@ impl Options {
     }
 }
 
-/// A committed but not yet executed action (async scheduler only).
+/// Largest `--delay`: an Act is deferred K times on average, so a run takes
+/// about K times as many events; beyond this a run is effectively endless.
+pub const MAX_DELAY: u32 = 1000;
+
+/// A committed but not yet executed action (async scheduler; in the sequential
+/// scheduler only between a Look and the Act that follows it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Expand(u8),
@@ -379,6 +386,8 @@ pub struct PlanarSim {
 
     order: Vec<usize>,
     order_pos: usize,
+    /// Sequential scheduler: the particle whose Act is the next event.
+    seq_act: Option<usize>,
     /// Which particles have completed an activation in the current round.
     done_this_round: Vec<bool>,
     done_count: usize,
@@ -405,6 +414,12 @@ pub struct PlanarSim {
 impl PlanarSim {
     pub fn new(nodes: Vec<Hex>, mut opts: Options) -> Result<PlanarSim, String> {
         spec::validate(&nodes)?;
+        if opts.delay > MAX_DELAY {
+            return Err(format!(
+                "delay must be between 0 and {MAX_DELAY} (got {})",
+                opts.delay
+            ));
+        }
         let n = nodes.len() as u64;
         if opts.max_rounds == 0 {
             opts.max_rounds = 4 * n * n + 100;
@@ -434,6 +449,7 @@ impl PlanarSim {
             holes_dirty: true,
             order: Vec::new(),
             order_pos: 0,
+            seq_act: None,
             done_count: 0,
             events: 0,
             rounds: 0,
@@ -699,6 +715,19 @@ impl PlanarSim {
         if self.is_finished() {
             return false;
         }
+        if let Some(i) = self.seq_act {
+            // Sequential scheduler: the Act that belongs to the previous Look.
+            if self.opts.max_steps > 0 && self.events >= self.opts.max_steps {
+                self.finish_with(Finish::StepLimit);
+                return false;
+            }
+            self.seq_act = None;
+            if let Some(p) = self.particles[i].pending.take() {
+                self.act(i, p);
+            }
+            self.mark_done(i);
+            return true;
+        }
         if self.order_pos >= self.order.len() {
             // End of a pass: termination checks, then a fresh fair order.
             if !self.order.is_empty() && self.is_quiescent() {
@@ -729,10 +758,14 @@ impl PlanarSim {
                         decision: d.map(|p| (p.action, p.rule)),
                     },
                 );
-                if let Some(p) = d {
-                    self.act(i, p);
+                match d {
+                    // The Act is the next event (see `seq_act`).
+                    Some(p) => {
+                        self.particles[i].pending = Some(p);
+                        self.seq_act = Some(i);
+                    }
+                    None => self.mark_done(i),
                 }
-                self.mark_done(i);
             }
             Sched::Async => match self.particles[i].pending.take() {
                 None => {
@@ -749,8 +782,9 @@ impl PlanarSim {
                     }
                 }
                 Some(p) => {
-                    let k = self.opts.delay as usize;
-                    if k > 0 && self.rng.below(k + 1) != 0 {
+                    // In u64: `k + 1` must not wrap on 32-bit targets (wasm32).
+                    let k = u64::from(self.opts.delay);
+                    if k > 0 && self.rng.below_u64(k + 1) != 0 {
                         self.particles[i].pending = Some(p); // adversary delays this Act
                     } else {
                         self.act(i, p);

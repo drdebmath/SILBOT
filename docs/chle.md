@@ -44,7 +44,7 @@ CHLE and does not claim to; its toolbar link to the planar page says so.
 | 2-hop vision; a node is seen as empty, contracted or expanded | `View`: the 19 nodes within distance 2, labelled `Cont / Exp / In / Out`. Rules receive only this. |
 | Exterior awareness: an empty node is `in` (hole) or `out` (exterior) | Global flood fill from outside the bounding box (`oracle.rs`), standing in for the paper's local sensing. Particles only read labels inside their own view. |
 | No chirality, no common orientation | Each particle gets a seeded random rotation (0–300°) and reflection. Decisions are computed in the local frame and mapped back. Where the pseudocode leaves a choice open ("expand along (p,q)" with two candidates), the particle takes the first candidate in its own frame, so the choice is arbitrary but deterministic. |
-| Fully asynchronous, non-atomic Look / Compute / Move | `--sched async`: Look (sense + decide) and Act are separate scheduler events; others may move in between, so Acts can use stale views. `--delay K` defers each Act with probability K/(K+1) for longer staleness. `--sched seq` makes Look+Act atomic. |
+| Fully asynchronous, non-atomic Look / Compute / Move | `--sched async`: Look (sense + decide) and Act are separate scheduler events; others may move in between, so Acts can use stale views. `--delay K` defers each Act with probability K/(K+1) for longer staleness. `--sched seq` makes Look+Act atomic: a particle's Act is the event right after its Look, with nothing in between. In both schedulers a Look and an Act are each one scheduler event (one `step`), as the event counts and traces have always counted them. |
 | Expansion is a commitment; next activation contracts into the target if it is empty | Committed actions are executed as decided. An expanded particle contracts only if its target node is empty when it acts; otherwise it stays expanded. |
 | Two particles expanding on the same edge: exactly one succeeds | The second expansion on an edge already taken by the opposite particle is rejected (`expand-blocked` event). |
 | Two expanded particles, one free target node: exactly one contracts | Whoever acts first contracts; the other stays expanded (`contract-blocked`). |
@@ -230,6 +230,23 @@ sections 3, 5, 6 and 8 (presets, shows, runs with `--final`, `--json`,
 `--trace`, `--rounds`, `--max-steps`, `--max-rounds`, and three sweeps) our
 CLI's output is byte-identical to the fork's; the table of section 5 was
 re-run in full on this port and matches every cell.
+
+**Fixes after review (which change no documented output).**
+*One step is one event.* The fork's sequential scheduler ran a particle's
+Look and Act in one `step`, so `--max-steps N` could stop one event late
+(`run annulus --sched seq --max-steps 501` gave 502 events) and the page's
+replay `seek(k)` could land on event k + 1. Here each `step` is one event in
+both schedulers; in `seq` the Act still follows its Look at once. Event
+indices, counts and traces of complete runs are unchanged, and `--max-steps N`
+now stops after exactly N events in both (in `seq` possibly between a Look
+and its Act). Re-checked on 2 Dec 2026 against the fork's CLI: 22 commands
+(sections 3, 5, 6 and 8, traces and CSVs included) are byte-identical except
+that `seq` run with a step limit, which now stops at 501.
+*Inputs are checked.* Node coordinates must satisfy |q|, |r| ≤ 2^20 and the
+bounding box at most 2^22 nodes (far-apart nodes used to wrap into
+neighbours); `--delay` is 0..=1000 at every entry point (CLI, JSON request,
+Wasm), and its draw is computed in 64 bits (it wrapped on wasm32 at
+4294967295 and trapped). A JSON request takes inline specs only (below).
 
 **CLI.** `silbot presets | show | run SPEC | sweep` as in the fork, plus
 `silbot planar …` as an explicit prefix. `silbot run` with no argument or with

@@ -86,4 +86,53 @@ for (const spec of specs) {
   }
 }
 console.log(`planar model: native == wasm final status in ${planarSame}/${planarSame + planarFailures} runs`);
-process.exit(failures || planarFailures ? 1 : 0);
+
+/* ---------------------------------------- planar entry points (review of adapt-fork-chle) */
+let guardFailures = 0;
+const guard = (ok, what) => {
+  if (!ok) {
+    guardFailures++;
+    console.log(`FAIL ${what}`);
+  }
+};
+// Finding 6: an out-of-range delay is an error, never a trap (k + 1 wrapped on wasm32).
+for (const delay of [4294967295, 1001, -1, 1.5, NaN]) {
+  let e = null;
+  try {
+    new PlanarEngine("ring6", "chle", "async", 1, "occupied", "any-empty", delay).free();
+  } catch (err) {
+    e = err;
+  }
+  guard(e && !(e instanceof WebAssembly.RuntimeError) && String(e).includes("delay"), `wasm delay ${delay}: ${e}`);
+}
+// Finding 5: far-apart coordinates are refused, not wrapped into neighbours.
+for (const spec of ["2147483647,0 -2147483648,0", "1073741824,0"]) {
+  let e = null;
+  try {
+    new PlanarEngine(spec, "chle", "async", 1, "occupied", "any-empty", 0).free();
+  } catch (err) {
+    e = err;
+  }
+  guard(e && String(e).includes("coordinate"), `wasm coordinates ${spec}: ${e}`);
+}
+// Finding 4: seek(k) lands on event k and --max-steps N stops after N events, in both schedulers.
+for (const sched of ["seq", "async"]) {
+  const eng = new PlanarEngine("hex3-hole7", "chle", sched, 42, "occupied", "any-empty", 0);
+  for (const k of [0, 1, 2, 3, 7, 40, 41, 3, 0, 120]) {
+    eng.seek(k);
+    guard(eng.events() === k, `wasm ${sched} seek(${k}) landed at ${eng.events()}`);
+  }
+  eng.free();
+  for (const n of [1, 2, 5]) {
+    let out;
+    try {
+      out = execFileSync(native, ["run", "ring6", "--json", "--sched", sched, "--max-steps", String(n)], { encoding: "utf8" });
+    } catch (e) {
+      out = String(e.stdout ?? ""); // exit code 1: a stopped run did not succeed
+    }
+    const st = JSON.parse(out.trim());
+    guard(st.events === n, `native ${sched} --max-steps ${n} gave ${st.events} events`);
+  }
+}
+console.log(`planar entry points: ${guardFailures ? `${guardFailures} failure(s)` : "delay, coordinates, seek and --max-steps checks pass"}`);
+process.exit(failures || planarFailures || guardFailures ? 1 : 0);
