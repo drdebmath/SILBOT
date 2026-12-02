@@ -3917,7 +3917,7 @@ flowchart TD
 
 - Exterior awareness is given by the simulator: a flood fill from outside the configuration labels every empty node a hole node (in) or exterior (out). A particle reads only the labels inside its view.
 - A round ends when every particle has had its turn: a Look that decides nothing, or an Act. The page reports each round in words.
-- The connectivity check is Theorem 5.1's invariant, tested after every move; a break is counted, not prevented. docs/chle.md lists the runs that break it.
+- The connectivity check is Theorem 5.1's invariant, tested after every move; a break is counted, not prevented. No tested run has broken it (docs/chle.md, section 5).
 - Every run is reproducible from its seed: the command-line tool (silbot run SPEC) and this page give the same final status (scripts/check-wasm-parity.mjs).
 
 | Step | What happens |
@@ -3941,7 +3941,7 @@ flowchart TD
 | Still connected? | Theorem 5.1: occupied and semi-occupied nodes stay connected. A break is counted, with the first event that caused it. |
 | Done for this round | The particle has had its turn; when all have, the round is recorded with its moves in words. |
 
-`step` — [`crates/silbot-core/src/planar/sim.rs:713`](../crates/silbot-core/src/planar/sim.rs#L713)
+`step` — [`crates/silbot-core/src/planar/sim.rs:719`](../crates/silbot-core/src/planar/sim.rs#L719)
 
 ```rust
 /// One scheduler event. Returns false once the run has finished.
@@ -3962,47 +3962,36 @@ pub fn step(&mut self) -> bool {
         self.mark_done(i);
         return true;
     }
-    if self.order_pos >= self.order.len() {
-        // End of a pass: termination checks, then a fresh fair order.
-        if !self.order.is_empty() && self.is_quiescent() {
-            self.finish_with(Finish::Quiescent);
-            return false;
-        }
-        if self.rounds >= self.opts.max_rounds {
-            self.finish_with(Finish::Limit);
-            return false;
-        }
-        self.order = (0..self.particles.len()).collect();
-        self.rng.shuffle(&mut self.order);
-        self.order_pos = 0;
-    }
-    if self.opts.max_steps > 0 && self.events >= self.opts.max_steps {
-        self.finish_with(Finish::StepLimit);
-        return false;
-    }
-    let i = self.order[self.order_pos];
-    self.order_pos += 1;
-
-    match self.opts.sched {
-        Sched::Sequential => {
-            let d = self.decide(i);
-            self.push(
-                i,
-                EventKind::Look {
-                    decision: d.map(|p| (p.action, p.rule)),
-                },
-            );
-            match d {
-                // The Act is the next event (see `seq_act`).
-                Some(p) => {
-                    self.particles[i].pending = Some(p);
-                    self.seq_act = Some(i);
-                }
-                None => self.mark_done(i),
+    // A deferred Act is not an event: the scheduler moves on to the next
+    // particle within this call, so every call that returns true has logged
+    // exactly one event. The sequence of draws and events is the same as when
+    // each deferral was a call of its own (the fork), so complete runs are
+    // unchanged.
+    let mut deferrals = 0u64;
+    loop {
+        if self.order_pos >= self.order.len() {
+            // End of a pass: termination checks, then a fresh fair order.
+            if !self.order.is_empty() && self.is_quiescent() {
+                self.finish_with(Finish::Quiescent);
+                return false;
             }
+            if self.rounds >= self.opts.max_rounds {
+                self.finish_with(Finish::Limit);
+                return false;
+            }
+            self.order = (0..self.particles.len()).collect();
+            self.rng.shuffle(&mut self.order);
+            self.order_pos = 0;
         }
-        Sched::Async => match self.particles[i].pending.take() {
-            None => {
+        if self.opts.max_steps > 0 && self.events >= self.opts.max_steps {
+            self.finish_with(Finish::StepLimit);
+            return false;
+        }
+        let i = self.order[self.order_pos];
+        self.order_pos += 1;
+
+        match self.opts.sched {
+            Sched::Sequential => {
                 let d = self.decide(i);
                 self.push(
                     i,
@@ -4011,27 +4000,51 @@ pub fn step(&mut self) -> bool {
                     },
                 );
                 match d {
-                    Some(p) => self.particles[i].pending = Some(p),
+                    // The Act is the next event (see `seq_act`).
+                    Some(p) => {
+                        self.particles[i].pending = Some(p);
+                        self.seq_act = Some(i);
+                    }
                     None => self.mark_done(i),
                 }
             }
-            Some(p) => {
-                // In u64: `k + 1` must not wrap on 32-bit targets (wasm32).
-                let k = u64::from(self.opts.delay);
-                if k > 0 && self.rng.below_u64(k + 1) != 0 {
-                    self.particles[i].pending = Some(p); // adversary delays this Act
-                } else {
+            Sched::Async => match self.particles[i].pending.take() {
+                None => {
+                    let d = self.decide(i);
+                    self.push(
+                        i,
+                        EventKind::Look {
+                            decision: d.map(|p| (p.action, p.rule)),
+                        },
+                    );
+                    match d {
+                        Some(p) => self.particles[i].pending = Some(p),
+                        None => self.mark_done(i),
+                    }
+                }
+                Some(p) => {
+                    // In u64: `k + 1` must not wrap on 32-bit targets (wasm32).
+                    let k = u64::from(self.opts.delay);
+                    if k > 0
+                        && deferrals < MAX_DEFERRALS_PER_EVENT
+                        && self.rng.below_u64(k + 1) != 0
+                    {
+                        // The adversary delays this Act: no event, next particle.
+                        self.particles[i].pending = Some(p);
+                        deferrals += 1;
+                        continue;
+                    }
                     self.act(i, p);
                     self.mark_done(i);
                 }
-            }
-        },
+            },
+        }
+        return true;
     }
-    true
 }
 ```
 
-`is_quiescent` — [`crates/silbot-core/src/planar/sim.rs:705`](../crates/silbot-core/src/planar/sim.rs#L705)
+`is_quiescent` — [`crates/silbot-core/src/planar/sim.rs:711`](../crates/silbot-core/src/planar/sim.rs#L711)
 
 ```rust
 /// Nothing pending and no particle would act on a fresh look.
@@ -4043,7 +4056,7 @@ pub fn is_quiescent(&mut self) -> bool {
 }
 ```
 
-`view_of` — [`crates/silbot-core/src/planar/sim.rs:557`](../crates/silbot-core/src/planar/sim.rs#L557)
+`view_of` — [`crates/silbot-core/src/planar/sim.rs:563`](../crates/silbot-core/src/planar/sim.rs#L563)
 
 ```rust
 /// The particle's 2-hop view, in its own frame.
@@ -4074,7 +4087,7 @@ pub fn analyse(view: &View, algo: Algo, contract: ContractRule) -> Analysis {
 }
 ```
 
-`mark_done` — [`crates/silbot-core/src/planar/sim.rs:658`](../crates/silbot-core/src/planar/sim.rs#L658)
+`mark_done` — [`crates/silbot-core/src/planar/sim.rs:664`](../crates/silbot-core/src/planar/sim.rs#L664)
 
 ```rust
 fn mark_done(&mut self, i: usize) {
@@ -4091,7 +4104,7 @@ fn mark_done(&mut self, i: usize) {
 }
 ```
 
-`act` — [`crates/silbot-core/src/planar/sim.rs:606`](../crates/silbot-core/src/planar/sim.rs#L606)
+`act` — [`crates/silbot-core/src/planar/sim.rs:612`](../crates/silbot-core/src/planar/sim.rs#L612)
 
 ```rust
 /// Execute a committed action against the CURRENT configuration.
@@ -4147,7 +4160,7 @@ fn act(&mut self, i: usize, pending: Pending) {
 }
 ```
 
-`check_invariants` — [`crates/silbot-core/src/planar/sim.rs:826`](../crates/silbot-core/src/planar/sim.rs#L826)
+`check_invariants` — [`crates/silbot-core/src/planar/sim.rs:845`](../crates/silbot-core/src/planar/sim.rs#L845)
 
 ```rust
 /// Theorem 5.1: occupied ∪ semi-occupied nodes stay connected.

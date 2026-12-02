@@ -446,7 +446,7 @@ const CHARTS = [
     notes: [
       "Exterior awareness is given by the simulator: a flood fill from outside the configuration labels every empty node a hole node (in) or exterior (out). A particle reads only the labels inside its view.",
       "A round ends when every particle has had its turn: a Look that decides nothing, or an Act. The page reports each round in words.",
-      "The connectivity check is Theorem 5.1's invariant, tested after every move; a break is counted, not prevented. docs/chle.md lists the runs that break it.",
+      "The connectivity check is Theorem 5.1's invariant, tested after every move; a break is counted, not prevented. No tested run has broken it (docs/chle.md, section 5).",
       "Every run is reproducible from its seed: the command-line tool (silbot run SPEC) and this page give the same final status (scripts/check-wasm-parity.mjs).",
     ],
     lanes: ["rows", [["Scheduler", 0, 3], ["Look", 4, 7], ["Act", 8, 10]]],

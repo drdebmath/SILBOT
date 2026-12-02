@@ -530,7 +530,8 @@ if (await openSim("web/planar.html?shape=hex3-hole7&seed=3")) {
   check("planar: in seq one step is the Look, the next its Act", look.i === before - 1 && act.i === before && (await P("s.stats().events")) === before + 1 && act.p === look.p && act.kind !== "look", JSON.stringify([look, act]));
   await P("s.runToEnd()");
   await until("window.silbot.state === 'ended'", 30000);
-  check("planar: outcome A's verdict names the line-9 fallback (4 times)", /Line-9 fallback used 4 times/.test(await text("hud_verdict")), await text("hud_verdict"));
+  const verdictA = await text("hud_verdict");
+  check("planar: outcome A's verdict names the line-9 fallback (4 times) first, as an implementation outcome", /^Line-9 fallback used 4 times\b/.test(verdictA) && /Outcome of this implementation: settled with 1 hole node left/.test(verdictA) && !/not as Theorem 5\.1 predicts/.test(verdictA), verdictA);
 
   // settings start a new run, and the address follows them
   await P("s.settings.set('seed', 9)");

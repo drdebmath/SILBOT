@@ -478,15 +478,19 @@ function updateStatus() {
   verdict.hidden = state !== "ended";
   if (state === "ended") {
     verdict.className = `verdict hud-extra ${st.success ? "ok" : "bad"}`;
-    verdict.textContent = st.success
+    // The line-9 fallback is a case the paper excludes, so a run that used it is
+    // outside Theorem 5.1 and its end is an outcome of this implementation, not a
+    // failed prediction (docs/chle.md, section 6). Name the fallback first.
+    const fallback = st.line9_anomalies > 0
+      ? `Line-9 fallback used ${st.line9_anomalies} time${st.line9_anomalies === 1 ? "" : "s"} (two or more hole nodes in a three-node arc, a case the paper excludes), so Theorem 5.1 does not cover this run. `
+      : "";
+    const outcome = st.success
       ? (st.leaders.length === 1 ? "Done: holes compacted, one leader elected." : `Done: holes compacted, ${st.leaders.length} mutually adjacent leaders elected.`)
       : st.finish === "limit" ? `Stopped at the round limit without settling (${st.verdict}).`
         : st.finish === "step-limit" ? `Stopped at the step limit (${st.verdict}).`
-          : `Settled, but not as Theorem 5.1 predicts: ${describeFailure(st)}.`;
-    // The line-9 fallback is a case the paper excludes (docs/chle.md, section 6).
-    if (st.line9_anomalies > 0) {
-      verdict.textContent += ` Line-9 fallback used ${st.line9_anomalies} time${st.line9_anomalies === 1 ? "" : "s"} (two or more hole nodes in a three-node arc, a case the paper excludes).`;
-    }
+          : fallback ? `Outcome of this implementation: settled with ${describeFailure(st)}.`
+            : `Settled, but not as Theorem 5.1 predicts: ${describeFailure(st)}.`;
+    verdict.textContent = fallback + outcome;
   }
   const replay = $("replay");
   replay.max = String(furthest);
