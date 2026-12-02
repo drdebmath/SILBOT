@@ -80,6 +80,14 @@ export const SETTINGS = [
     hint: "A fall goes this many times faster than the base speed." },
   { key: "move_multiplier", group: "movement", label: "Sideways speed-up", kind: "range", min: 0.2, max: 5, step: 0.1, value: 1.2, more: true,
     hint: "A sideways move goes this many times faster than the base speed." },
+  { key: "push_order", group: "movement", label: "Push chain", kind: "select", value: "simultaneous",
+    options: [["simultaneous", "All at once (original)"], ["outward", "Outward, one at a time"]],
+    enabledBy: (v) => !discrete(v),
+    hint: "How a chain of particles pushed by a funnel starts to move. Outward: the route is found first, then each particle expands only once the one behind it is expanded toward it (after sohilthakur11/SILBOT-xx).",
+    note: (v) => (discrete(v) ? "A discrete scheduler has no push chains." : {
+      simultaneous: "As the original: every particle with a free cell starts at once, even mid-chain.",
+      outward: "Expansions run outward from the funnel, contractions back from the free end.",
+    }[v.push_order]) },
 
   /* ---- frames ---- */
   { key: "orientation", group: "frames", label: "Orientation", kind: "select", value: "full",

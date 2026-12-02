@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Planar CHLE · SILBOT Simulator</title>
+  <meta name="description" content="The planar SILBOT paper model (D'Angelo et al., AAMAS 2020): leader election (LESC) and hole compaction (CHLE) on the triangular lattice, with each particle's 2-hop view. Rust core in WebAssembly.">
+  <script>
+    // Theme before first paint: "system" (default), "light" or "dark" (shared with the 3D page).
+    (() => {
+      let t = "system";
+      try { t = localStorage.getItem("silbot-theme") || "system"; } catch {}
+      if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+    })();
+  </script>
+  <link rel="stylesheet" href="kit/tokens.css">
+  <link rel="stylesheet" href="kit/chrome.css">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="planar.css">
+</head>
+<body class="planar">
+  <div id="stage">
+    <canvas id="canvas" aria-label="Particles on the triangular lattice: click a particle to see its 2-hop view"></canvas>
+  </div>
+
+  <!-- Toolbar -->
+  <div id="toolbar" class="panel keep" role="toolbar" aria-label="Simulation controls">
+    <a class="brand" href="../" title="SILBOT: back to the 3D simulator"><span data-icon="logo" data-size="20"></span><span>SILBOT</span></a>
+    <select id="algorithm" aria-label="Algorithm" title="Algorithm of the paper">
+      <option value="chle">CHLE (Alg. 2)</option>
+      <option value="lesc">LESC (Alg. 1)</option>
+    </select>
+    <div class="divider"></div>
+    <button id="play" class="btn primary" title="Play (Space)" aria-label="Play"><span data-icon="play"></span><span class="label">Play</span></button>
+    <button id="step_event" class="btn" title="One event: a Look or an Act (→)" aria-label="Step one event"><span data-icon="stepEvent"></span></button>
+    <button id="step_time" class="btn" title="One round: every particle activated once (Shift + →)" aria-label="Step one round"><span data-icon="stepTime"></span></button>
+    <button id="run_end" class="btn" title="Run to the end (E)" aria-label="Run to the end"><span data-icon="toEnd"></span><span class="label">To the end</span></button>
+    <button id="reset" class="btn" title="Back to the start (R)" aria-label="Reset"><span data-icon="reset"></span><span class="label">Reset</span></button>
+    <select id="playback" aria-label="Playback speed" title="Scheduler events per frame"></select>
+    <div class="divider"></div>
+    <button id="toggle_settings" class="btn" aria-pressed="true" title="Settings (S)" aria-label="Settings"><span data-icon="sliders"></span></button>
+    <div class="divider"></div>
+    <a id="three_d_link" class="btn" href="../" title="The 3D cavity demo: gravity-driven filling on the HCP lattice. It does not run CHLE."><span data-icon="cube"></span><span class="label">3D demo</span></a>
+  </div>
+
+  <!-- Settings: the paper model, grouped by the assumption axes -->
+  <section id="settings" class="panel" aria-label="Settings">
+    <div class="panel-head">
+      <h2>Settings</h2>
+      <span class="spacer"></span>
+      <button id="close_settings" class="btn small sheet-close" type="button" title="Close settings" aria-label="Close settings"><span data-icon="close" data-size="15"></span></button>
+    </div>
+    <div id="settings_body" class="panel-body"></div>
+    <div class="panel-foot">
+      <span>Changes start a new run.</span>
+      <button id="defaults" class="btn small outline">Defaults</button>
+    </div>
+  </section>
+
+  <!-- The paper model's assumptions, apart from the 3D demo's -->
+  <section id="model_notes" class="panel folded" aria-label="The paper model">
+    <button id="model_notes_head" class="brief-head" type="button" aria-expanded="false" aria-controls="model_notes_body">
+      <span data-icon="info" data-size="15"></span>
+      <span class="brief-name">The paper model: D'Angelo et al., AAMAS 2020</span>
+      <span class="brief-count">6 assumptions</span>
+      <span class="chev" data-icon="chevron" data-size="14"></span>
+    </button>
+    <div id="model_notes_body" class="brief-body" hidden>
+      <p class="brief-rule">Leader election (Algorithm 1, LESC) and compaction of holes with leader election (Algorithm 2, CHLE) for silent, asynchronous programmable matter. This page is a separate mode: the <a href="../">3D cavity demo</a> is gravity-driven filling on the HCP lattice and does <b>not</b> run CHLE.</p>
+      <div class="brief-chips">
+        <span class="chip-tag">triangular lattice</span><span class="chip-tag">2-hop vision</span><span class="chip-tag">exterior awareness</span>
+        <span class="chip-tag">no common orientation</span><span class="chip-tag">asynchronous Look / Act</span><span class="chip-tag">silent</span>
+      </div>
+      <ul id="assumptions" class="brief-notes">
+        <li><span data-icon="check" data-size="14"></span><span><b>Lattice and shape.</b> Infinite triangular lattice. A particle is contracted (one node) or expanded (a node and one adjacent edge); it has no other memory and does not communicate.</span></li>
+        <li><span data-icon="check" data-size="14"></span><span><b>Vision.</b> It sees the 19 nodes within two hops, each as contracted, expanded, or empty.</span></li>
+        <li class="caution"><span data-icon="info" data-size="14"></span><span><b>Exterior awareness.</b> An empty node it sees is known to be a hole node (<i>in</i>) or exterior (<i>out</i>). The simulator supplies this with a global flood fill; a particle only reads the labels inside its own view.</span></li>
+        <li><span data-icon="check" data-size="14"></span><span><b>No common orientation or chirality.</b> Each particle has its own seeded rotation and reflection; it decides in its own frame.</span></li>
+        <li><span data-icon="check" data-size="14"></span><span><b>Asynchronous.</b> Look and Act are separate events, so a particle may act on a stale view. The scheduler is a fair, seeded random adversary; sequential makes Look + Act atomic.</span></li>
+        <li class="caution"><span data-icon="info" data-size="14"></span><span><b>Checked, not assumed.</b> After every move the occupied and semi-occupied nodes must stay connected (Theorem 5.1); a break is counted.</span></li>
+      </ul>
+      <p class="brief-rule">Write-up, reproduction commands and the known deviations from Theorem 5.1: <a href="https://github.com/drdebmath/SILBOT/blob/main/docs/chle.md">docs/chle.md</a>. Adapted from sohilthakur11/SILBOT-xx.</p>
+    </div>
+  </section>
+
+  <!-- HUD -->
+  <section id="hud" class="panel" aria-label="Run status" aria-live="polite">
+    <div class="hud-row"><span class="k">Rounds</span><span id="hud_status" class="hud-status">Loading…</span></div>
+    <div id="hud_time" class="hud-time">0</div>
+    <div class="hud-row"><span class="k" title="Scheduler events so far: Looks and Acts">Events</span><span class="v" id="hud_events">0</span></div>
+    <div class="progress" aria-hidden="true" title="Hole nodes compacted"><div id="hud_bar"></div></div>
+    <div class="hud-row hud-extra"><span class="k">Particles</span><span class="v" id="hud_particles">0</span></div>
+    <div class="hud-row hud-extra"><span class="k" title="Empty nodes enclosed by particles">Hole nodes</span><span class="v" id="hud_holes">0</span></div>
+    <div class="hud-row hud-extra"><span class="k" title="Moves after which the occupied and semi-occupied nodes were not connected">Connectivity breaks</span><span class="v" id="hud_breaks">0</span></div>
+    <div class="hud-words hud-extra"><span class="k">Last round</span><span id="hud_round">none finished yet</span></div>
+    <div class="hud-words hud-extra"><span class="k">Last event</span><span id="hud_event">none yet</span></div>
+    <div id="hud_verdict" class="verdict hud-extra" role="status" hidden></div>
+  </section>
+
+  <!-- Inspector: the selected particle's 2-hop view and rule -->
+  <section id="inspector" class="panel" hidden aria-label="Selected particle"></section>
+
+  <!-- Legend -->
+  <div id="legend" class="panel" aria-label="Legend">
+    <span class="item"><span class="dot p-cont"></span>contracted <span class="count" id="legend_cont">0</span></span>
+    <span class="item"><span class="dot p-exp"></span>expanded <span class="count" id="legend_exp">0</span></span>
+    <span class="item"><span class="dot p-hole"></span>hole node <span class="count" id="legend_hole">0</span></span>
+    <span class="item"><span class="dot p-semi"></span>semi-occupied</span>
+    <span class="item"><span class="dot p-lead"></span>leader</span>
+  </div>
+
+  <!-- View tools -->
+  <div id="tools" class="panel" role="toolbar" aria-label="View">
+    <button id="fit" class="btn" title="Fit the configuration in view (F)" aria-label="Fit the configuration in view"><span data-icon="fit"></span></button>
+    <button id="edit" class="btn" aria-pressed="false" title="Edit the start shape: click nodes to add or remove particles (D)" aria-label="Edit the start shape"><span data-icon="pencil"></span></button>
+    <button id="copy_shape" class="btn" title="Copy the start shape as text" aria-label="Copy the start shape as text"><span data-icon="code"></span></button>
+    <button id="theme" class="btn" title="Theme (T)" aria-label="Theme"><span data-icon="moon"></span></button>
+    <button id="help" class="btn" title="Help: keyboard shortcuts (?)" aria-label="Help: keyboard shortcuts"><span data-icon="help"></span></button>
+  </div>
+
+  <!-- Replay: the run is deterministic from its seed, so any event can be shown again -->
+  <div id="timeline" class="panel" aria-label="Replay">
+    <button id="replay_back" class="btn small" title="One event back (←)" aria-label="One event back"><span data-icon="stepBack" data-size="15"></span></button>
+    <input id="replay" type="range" min="0" max="0" value="0" step="1" aria-label="Replay: event">
+    <span id="replay_label" class="tl-label">event 0 / 0</span>
+  </div>
+
+  <div id="tip" hidden></div>
+  <div id="toast" hidden role="status"></div>
+
+  <div id="loading" class="overlay plain">
+    <div class="panel dialog"><div class="loading"><span class="spinner"></span><span id="loading_text">Starting the Rust core…</span></div></div>
+  </div>
+
+  <!-- Keyboard shortcuts: written by kit/shell.js from the same table the key handler reads. -->
+  <div id="shortcuts" class="overlay" hidden></div>
+
+  <script type="module" src="planar.js"></script>
+</body>
+</html>

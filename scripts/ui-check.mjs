@@ -449,5 +449,90 @@ for (const [w, h, mobile, scale] of [[1440, 900, false, 1], [375, 812, true, 2]]
   }
 }
 
+/* -------------------------------------------------------------- planar page */
+// web/planar.html: the paper model (CHLE / LESC on the triangular lattice), adapted from
+// sohilthakur11/SILBOT-xx. Read through its own test handle, window.silbot (page "planar").
+const main = await js(`fetch("index.html").then((r) => r.text())`);
+check("planar: the main page links to it and says the 3D demo does not run CHLE",
+  /id="planar_link"[^>]*href="web\/planar\.html"[^>]*does not run CHLE/.test(main));
+if (await openSim("web/planar.html?shape=hex3-hole7&seed=3")) {
+  const P = (expr) => js(`(() => { const s = window.silbot; return ${expr}; })()`);
+  check("planar: the page loads to ready", (await P("s.page")) === "planar" && (await P("s.state")) === "ready" && !(await shown("loading")), await P("s.state"));
+  const missingP = await js(`["canvas", "toolbar", "settings", "model_notes", "hud", "inspector", "legend", "tools", "timeline", "replay", "toast", "shortcuts"].filter((id) => !document.getElementById(id))`);
+  check("planar: the shell has the kit's elements", missingP.length === 0, missingP.join(", "));
+  const iconsP = await js(`[...document.querySelectorAll("[data-icon]")].filter((e) => !e.querySelector("svg")).map((e) => e.dataset.icon)`);
+  check("planar: every icon is a drawn SVG", iconsP.length === 0, iconsP.join(", "));
+  check("planar: the preset menu is the core's presets", JSON.stringify(await P("s.presets()")) === JSON.stringify(await P("s.schemaPresets()")), JSON.stringify(await P("s.presets()")));
+  const notes = await js(`(() => ({ items: document.querySelectorAll("#assumptions li").length, text: document.getElementById("model_notes").textContent, link: document.getElementById("three_d_link").title }))()`);
+  check("planar: the paper's assumptions are listed apart from the 3D demo's", notes.items === 6 && /does not run CHLE/.test(notes.text) && /does not run CHLE/.test(notes.link), `${notes.items} items`);
+  await click("#model_notes_head");
+  check("planar: the model notes unfold", await shown("model_notes_body"));
+  await click("#model_notes_head");
+  check("planar: the start shape is the preset (30 particles, 7 hole nodes)", (await P("s.stats().particles")) === 30 && (await text("hud_holes")) === "7", await text("hud_holes"));
+
+  // stepping, and the status in words
+  await P("s.step(1)");
+  let st = await P("s.stats()");
+  check("planar: one step is one scheduler event (a Look first)", st.events === 1 && (await P("s.lastEvent().kind")) === "look", JSON.stringify(await P("s.lastEvent()")));
+  check("planar: the last event is said in words", /particle \d+ looks/.test(await text("hud_event")), await text("hud_event"));
+  check("planar: no round has finished yet", /none finished yet/.test(await text("hud_round")), await text("hud_round"));
+  await P("s.stepRound()");
+  st = await P("s.stats()");
+  check("planar: one round activates every particle once", st.rounds === 1 && (await P("s.lastRound().round")) === 1, `${st.rounds} rounds, ${st.events} events`);
+  check("planar: the round is said in words", /^#1: \d+ expanded, \d+ contracted/.test(await text("hud_round")), await text("hud_round"));
+  const e0 = st.events;
+  await key("ArrowRight", "ArrowRight", 39);
+  check("planar: → steps one event", (await P("s.stats().events")) === e0 + 1);
+
+  // the inspector: the 2-hop view
+  await P("s.select(0)");
+  await frames(2);
+  const insp = await P("s.inspect()");
+  const inset = await js(`(() => { const c = document.querySelector("#inspector .insp-inset"); const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i]) n++; return n; })()`);
+  check("planar: the inspector shows the particle's 19-node view", (await shown("inspector")) && insp.cells.length === 19 && /Sees\s*19 nodes/.test(await text("inspector")) && inset > 500, `${insp.cells.length} cells, ${inset} inset pixels`);
+  check("planar: the view is drawn in its own frame, the centre at local (0, 0)", insp.cells.filter((c) => c.local[0] === 0 && c.local[1] === 0).length === 1 && insp.cells.every((c) => "CEIO".includes(c.label)));
+  const at = await P("s.screenOf(5)");
+  await clickAt(at[0], at[1]);
+  check("planar: clicking a particle inspects it", (await P("s.selected")) === 5, String(await P("s.selected")));
+  await key("Escape", "Escape", 27);
+  check("planar: Esc closes the inspector", !(await shown("inspector")) && (await P("s.selected")) === -1);
+
+  // replay: the run is deterministic, so seeking back shows the same configuration
+  await P("s.reset()");
+  await P("s.step(50)");
+  const snap50 = await P("Array.from(s.engine.snapshot())");
+  await P("s.step(150)");
+  await P("s.seek(50)");
+  const again = await P("Array.from(s.engine.snapshot())");
+  const bar = await js(`(() => { const r = document.getElementById("replay"); return [Number(r.value), Number(r.max)]; })()`);
+  check("planar: replay seeks back to an event and shows the same configuration", JSON.stringify(snap50) === JSON.stringify(again) && bar[0] === 50 && bar[1] === 200, `bar ${bar}`);
+  await js(`(() => { const r = document.getElementById("replay"); r.value = "120"; r.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  check("planar: the replay slider moves the run", (await P("s.stats().events")) === 120 && /event 120 \/ 200/.test(await text("replay_label")), await text("replay_label"));
+
+  // to the end, with the verdict
+  await P("s.runToEnd()");
+  const ended = await until("window.silbot.state === 'ended'", 30000);
+  st = await P("s.stats()");
+  check("planar: the run ends with a verdict in words", ended && st.finished && (await shown("hud_verdict")) && (await text("hud_verdict")).length > 20, `${st.verdict}: ${ended ? await text("hud_verdict") : "not ended"}`);
+
+  // settings start a new run, and the address follows them
+  await P("s.settings.set('seed', 9)");
+  check("planar: a setting starts a new run", (await P("s.stats().events")) === 0 && (await P("s.state")) === "ready");
+  check("planar: the address is the link to the case", /seed=9/.test(await js("location.search")) && /shape=hex3-hole7|^\?seed/.test(await js("location.search")), await js("location.search"));
+  await P("s.setAlgorithm('lesc')");
+  check("planar: the algorithm menu switches to LESC", (await P("s.algorithm")) === "lesc" && /algorithm=lesc/.test(await js("location.search")));
+
+  for (const [w, h, mobile, sc] of [[1440, 900, false, 1], [375, 812, true, 2]]) {
+    for (const theme of ["light", "dark"]) {
+      if (!(await openSim(`web/planar.html?shape=annulus&seed=4&theme=${theme}`, { width: w, height: h, mobile, scale: sc }))) continue;
+      await P("s.step(400)");
+      if (!mobile) await P("s.select(7)");
+      await frames(2);
+      check(`planar ${theme} at ${w}×${h}: the page is in the theme`, (await js("document.documentElement.dataset.resolvedTheme")) === theme);
+      await shot(`planar-${theme}-${w}x${h}`);
+    }
+  }
+}
+
 check("no errors in the console", consoleErrors.length === 0, consoleErrors.join(" / "));
 await finish();

@@ -179,6 +179,7 @@ function drawHud() {
   $("hud_funnels").textContent = `${stats.funnels}${stats.is_auto_filling ? " · filling" : ""}`;
   const row = (id, show, text) => { $(`${id}_row`).hidden = !show; if (show) $(id).textContent = text; };
   row("hud_rounds", stats.discrete, `${t.scheduler_rounds} · ${t.scheduler_activations}`);
+  row("hud_waves", !stats.discrete && t.round_number > 0, `${t.round_number} · ${t.last_round.expanded} · ${t.last_round.contracted}`);
   row("hud_holes", t.hole_count > 0, `${t.hole_count} (${plural(t.hole_boundary_count, "rim cell")})`);
   row("hud_components", t.connectivity !== "unchecked" || stats.components > 1, `${Math.max(t.component_count, stats.components)} · ${t.disconnection_events}`);
   row("hud_circuits", t.communication === "circuits", `${stats.circuits} · ${t.circuit_beeps_received}`);

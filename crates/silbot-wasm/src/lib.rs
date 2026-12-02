@@ -2,17 +2,20 @@
 //! 1. `start_app(canvas, seed)` — the interactive 3D WebGL2 programmable matter simulator: the
 //!    engine handle the page drives.
 //! 2. `run_headless_json(config_json)` — headless simulation runner for Node/browser parity tests.
+//! 3. `PlanarEngine`, `planar_presets()` — the planar paper model (LESC / CHLE) for `web/planar.html`.
 
 mod app;
 mod camera;
 mod explain;
 mod math;
 mod mesh;
+mod planar;
 mod renderer;
 mod scene;
 mod shaders;
 
 pub use app::SilbotApp;
+pub use planar::{planar_presets, PlanarEngine};
 
 use serde::{Deserialize, Serialize};
 use silbot_core::{

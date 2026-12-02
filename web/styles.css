@@ -113,6 +113,8 @@ body:has(#turn_caption:not([hidden])) #log_panel { display: none; }
 }
 @media (min-width: 761px) and (max-width: 1219px) {
   #view_panel:not([hidden]) ~ .side-panel { width: auto; right: 104px; }
+  /* Room for the planar page's link: the logo stays, its word goes. */
+  #toolbar .brand > span:last-child { display: none; }
 }
 
 /* ------------------------------------------------------------------ embed */

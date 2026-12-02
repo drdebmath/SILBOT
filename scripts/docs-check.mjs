@@ -21,7 +21,7 @@ check("page loads", await until("!!window.docs", 10000));
 await sleep(300);
 
 const charts = await js("Object.keys(docs.DATA.charts)");
-check("seven charts", charts.length === 7 && ["tick", "particle", "push", "move", "solid", "rounds", "browser"].every((c) => charts.includes(c)), charts.join(", "));
+check("eight charts, the planar model's last", charts.length === 8 && ["tick", "particle", "push", "move", "solid", "rounds", "browser", "planar"].every((c, k) => charts[k] === c), charts.join(", "));
 const simLinks = await js(`[...document.querySelectorAll('a[href="../"]')].filter((a) => a.offsetParent && /simulator/i.test(a.textContent)).map((a) => { const r = a.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y) }; })`);
 check("one simulator button on a wide screen: the sidebar card (top left), none in the header's top right", simLinks.length === 1
   && simLinks[0].x < 60 && simLinks[0].y < 120, JSON.stringify(simLinks));

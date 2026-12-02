@@ -1,0 +1,68 @@
+/* SILBOT planar page (web/planar.html): only what it adds to the kit and web/styles.css.
+ * No colour is written here: every one is a token (web/kit/tokens.css). */
+
+#canvas { cursor: pointer; }
+body.editing #canvas { cursor: crosshair; }
+
+/* ---------------------------------------------------------------- toolbar */
+#toolbar .brand { text-decoration: none; color: inherit; }
+#algorithm { max-width: 150px; }
+
+/* ----------------------------------------------------------------- legend */
+.dot.p-cont { background: var(--s-idle); }
+.dot.p-exp { background: var(--s-moving); width: 18px; border-radius: 5px; }
+.dot.p-hole { background: var(--x-cavity); border-radius: 2px; }
+.dot.p-semi { background: transparent; box-shadow: inset 0 0 0 1.5px var(--s-moving); }
+.dot.p-lead { background: var(--s-idle); box-shadow: 0 0 0 2px var(--s-done); }
+
+/* -------------------------------------------------------------------- HUD */
+#hud { width: 260px; }
+.hud-words { display: grid; gap: 1px; font-size: 12px; line-height: 1.35; }
+.hud-words .k { color: var(--text-2); }
+.hud-words span:last-child { overflow-wrap: anywhere; }
+.verdict { font-size: 12.5px; line-height: 1.4; padding: 6px 8px; border-radius: var(--radius-sm); background: var(--surface-2); }
+.verdict.ok { color: var(--accent-text); background: var(--accent); }
+.verdict.bad { color: var(--warn-text); background: var(--warn-weak); }
+#hud_status.ended { color: var(--accent); font-weight: 600; }
+
+/* ------------------------------------------------------------- inspector */
+/* The 19-node view needs more height than the kit's default inset. The card reaches down to the first
+ * panel under it (--insp-max, from planar.js layoutPanels). */
+#inspector { right: 284px; width: 270px; max-height: var(--insp-max, calc(100vh - var(--top-h, 56px) - 20px)); }
+#inspector .insp-inset { height: 168px; }
+@media (min-width: 761px) {
+  #inspector { top: calc(var(--top-h, 56px) + 8px); }
+}
+@media (max-width: 1219px) {
+  #hud { width: 230px; }
+  #inspector { right: 254px; }
+}
+
+/* ------------------------------------------------------------ model notes */
+#model_notes .brief-head [data-icon] { display: inline-flex; color: var(--text-2); }
+#model_notes .brief-rule a { color: var(--accent); }
+#model_notes .brief-notes li > span[data-icon] { display: inline-flex; flex: none; margin-top: 2px; color: var(--text-3); }
+#model_notes .brief-notes li.caution > span[data-icon] { color: var(--accent); }
+@media (min-width: 1220px) {
+  /* Between the settings and the HUD, under the toolbar; beside the inspector while it is open. */
+  #model_notes { top: calc(var(--top-h, 56px) + 8px); }
+  body:has(#inspector:not([hidden])) #model_notes { left: 324px; right: 562px; transform: none; width: auto; }
+}
+@media (min-width: 761px) and (max-width: 1219px) {
+  /* Under the HUD, where the inspector goes: it steps aside while a particle is inspected. */
+  body:has(#inspector:not([hidden])) #model_notes { display: none; }
+}
+
+/* ------------------------------------------------------ timeline and legend */
+#timeline .tl-label { min-width: 120px; text-align: right; }
+@media (min-width: 761px) {
+  /* The replay bar runs from the settings' edge (or the window's) to the view tools; the legend sits on it.
+   * --tools-w and --timeline-h come from planar.js layoutPanels. */
+  #timeline, #settings:not([hidden]) ~ #timeline { left: 12px; right: calc(var(--tools-w, 52px) + 20px); transform: none; width: auto; }
+  #settings:not([hidden]) ~ #timeline { left: 324px; }
+  #legend { bottom: calc(var(--timeline-h, 44px) + 20px); max-width: calc(100vw - var(--tools-w, 52px) - 32px); }
+  #settings:not([hidden]) ~ #legend { bottom: calc(var(--timeline-h, 44px) + 20px); max-width: calc(100vw - var(--tools-w, 52px) - 344px); }
+}
+@media (max-width: 760px) {
+  #legend, #settings:not([hidden]) ~ #legend { bottom: 112px; }
+}

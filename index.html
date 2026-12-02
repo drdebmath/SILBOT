@@ -42,6 +42,7 @@
     <button id="toggle_log" class="btn" aria-pressed="false" title="Event log (L)" aria-label="Event log"><span data-icon="list"></span></button>
     <div class="divider"></div>
     <a id="docs_link" class="btn" href="web/docs.html" title="How it works: interactive flowcharts of the simulator"><span data-icon="book"></span><span class="label">How it works</span></a>
+    <a id="planar_link" class="btn" href="web/planar.html" title="The planar paper model (CHLE / LESC, D'Angelo et al. 2020) on the triangular lattice. This 3D demo does not run CHLE."><span data-icon="hexgrid"></span><span class="label">Planar CHLE</span></a>
   </div>
 
   <!-- Settings: the model, grouped by the assumption axes -->
@@ -80,6 +81,7 @@
     <div class="hud-row hud-extra"><span class="k" title="Cavity cells still to fill">Open cells</span><span class="v" id="hud_open">0</span></div>
     <div class="hud-row hud-extra"><span class="k" title="Funnels on the top rim; auto-fill injects through each">Funnels</span><span class="v" id="hud_funnels">0</span></div>
     <div class="hud-row hud-extra" id="hud_rounds_row" hidden><span class="k" title="Rounds of the discrete scheduler, and how many particles were activated in all">Rounds · activations</span><span class="v" id="hud_rounds">0</span></div>
+    <div class="hud-row hud-extra" id="hud_waves_row" hidden><span class="k" title="Continuous time: rounds so far (one action per particle per round); in the last round, particles that expanded and that contracted">Rounds · exp · con</span><span class="v" id="hud_waves">0</span></div>
     <div class="hud-row hud-extra" id="hud_holes_row" hidden><span class="k" title="Pillars of wall the cavity goes around">Holes</span><span class="v" id="hud_holes">0</span></div>
     <div class="hud-row hud-extra" id="hud_components_row" hidden><span class="k" title="Connected bodies of particles; splits so far">Components · splits</span><span class="v" id="hud_components">0</span></div>
     <div class="hud-row hud-extra" id="hud_circuits_row" hidden><span class="k" title="Circuits now, and beeps heard in all">Circuits · beeps</span><span class="v" id="hud_circuits">0</span></div>

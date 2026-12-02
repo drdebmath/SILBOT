@@ -17,6 +17,7 @@ explains itself, steps marked `</>` open their code, and a guided tour walks thr
 5. [Solidification](#5-solidification) — How a particle becomes wall, and how a run ends
 6. [Discrete schedulers](#6-discrete-schedulers) — Who acts in a round, and who wins a contested cell
 7. [In the browser](#7-in-the-browser) — From the page to the core and back to the screen
+8. [The planar model](#8-the-planar-model) — One scheduler event of LESC or CHLE (web/planar.html)
 
 ---
 
@@ -137,7 +138,7 @@ flowchart TD
 | Count the components | A split of the particle system is recorded as a disconnection event. |
 | Tick done | The page draws a frame; the command-line tool calls update again until its step count is reached. |
 
-`update` — [`crates/silbot-core/src/sim.rs:2206`](../crates/silbot-core/src/sim.rs#L2206)
+`update` — [`crates/silbot-core/src/sim.rs:2460`](../crates/silbot-core/src/sim.rs#L2460)
 
 ```rust
 /// Advances the simulation by `dt` seconds.
@@ -160,13 +161,26 @@ pub fn update(&mut self, dt: f64) {
     }
 
     if matches!(self.scheduler, SchedulerMode::Continuous) {
+        // Rounds are only counted while something can happen.
+        let round_running = !self.active_ids.is_empty()
+            && (self.is_auto_filling
+                || self
+                    .active_ids
+                    .iter()
+                    .any(|&id| !self.agents[id as usize].is_idle()));
+        let outward = matches!(self.push_order, PushOrder::Outward);
         // Single-pass in-place compaction: zero heap allocations, exact creation order.
         let mut write = 0;
         let len = self.active_ids.len();
         let speed = self.agent_speed;
         for read in 0..len {
             let id = self.active_ids[read];
-            let handed_off = self.agents[id as usize].advance_phase(dt, speed);
+            let hold = outward && self.must_hold(&self.agents[id as usize]);
+            let was_contracting = self.agents[id as usize].state == AgentState::Contracting;
+            let handed_off = self.agents[id as usize].advance_phase_held(dt, speed, hold);
+            if was_contracting && self.agents[id as usize].state == AgentState::Contracted {
+                self.round_contracted += 1;
+            }
             if let Some(old) = handed_off {
                 self.grid.clear_occupant_if(old.x, old.y, old.z, id);
                 let a = &self.agents[id as usize];
@@ -175,7 +189,7 @@ pub fn update(&mut self, dt: f64) {
 
             let should_solidify = {
                 let a = &self.agents[id as usize];
-                a.is_idle() && !self.can_move_further_for_agent(a)
+                a.is_idle() && a.planned.is_none() && !self.can_move_further_for_agent(a)
             };
             if should_solidify {
                 self.make_solid(id, false);
@@ -185,6 +199,18 @@ pub fn update(&mut self, dt: f64) {
             }
         }
         self.active_ids.truncate(write);
+        if outward {
+            self.start_pointed_expansions();
+        }
+        if round_running {
+            self.round_timer += dt;
+            let duration = self.round_duration();
+            // Small tolerance so a frame of exactly one round closes it.
+            while self.round_timer >= duration - 1e-9 {
+                self.round_timer = (self.round_timer - duration).max(0.0);
+                self.finish_round();
+            }
+        }
     } else {
         let _ = self.step_discrete();
     }
@@ -215,7 +241,7 @@ pub fn update(&mut self, dt: f64) {
 }
 ```
 
-`inject_particle` — [`crates/silbot-core/src/sim.rs:1374`](../crates/silbot-core/src/sim.rs#L1374)
+`inject_particle` — [`crates/silbot-core/src/sim.rs:1492`](../crates/silbot-core/src/sim.rs#L1492)
 
 ```rust
 /// Injects one particle at `funnel_node`, triggering a recursive push chain if occupied
@@ -247,12 +273,18 @@ pub fn inject_particle(&mut self, funnel_node: GridPos) {
     }
 
     if let Some(agent_id) = self.create_agent_at(funnel_node.x, feed_y, funnel_node.z) {
-        self.begin_expansion(agent_id, funnel_node.x, spawn_y, funnel_node.z, false, true);
+        let started =
+            self.begin_expansion(agent_id, funnel_node.x, spawn_y, funnel_node.z, false, true);
+        if started && matches!(self.push_order, PushOrder::Outward) {
+            // The new particle is expanded toward the mouth: it holds there until
+            // the pushed particle has left the mouth.
+            self.agents[agent_id as usize].waits_for = blocking;
+        }
     }
 }
 ```
 
-`run_auto_communication_round` — [`crates/silbot-core/src/sim.rs:1099`](../crates/silbot-core/src/sim.rs#L1099)
+`run_auto_communication_round` — [`crates/silbot-core/src/sim.rs:1178`](../crates/silbot-core/src/sim.rs#L1178)
 
 ```rust
 /// Populates default status flags / congestion beeps for autonomous runs, then exchanges
@@ -305,7 +337,11 @@ fn run_auto_communication_round(&mut self) {
                         a.pref_dir_x = -a.pref_dir_x;
                     }
                     MemoryModel::ConstantBits(bits) => {
-                        let toggle_bit = if bits.clamp(1, 16) >= 5 { 1u16 << 4 } else { 1u16 };
+                        let toggle_bit = if bits.clamp(1, 16) >= 5 {
+                            1u16 << 4
+                        } else {
+                            1u16
+                        };
                         a.mem_state = (a.mem_state ^ toggle_bit) & mask;
                     }
                     MemoryModel::Oblivious => {}
@@ -316,7 +352,7 @@ fn run_auto_communication_round(&mut self) {
 }
 ```
 
-`step_discrete` — [`crates/silbot-core/src/sim.rs:2048`](../crates/silbot-core/src/sim.rs#L2048)
+`step_discrete` — [`crates/silbot-core/src/sim.rs:2299`](../crates/silbot-core/src/sim.rs#L2299)
 
 ```rust
 /// Executes a single discrete scheduler round (returns the number of particle activations).
@@ -356,7 +392,10 @@ pub fn step_discrete(&mut self) -> u64 {
             // Phase 1: Simultaneous Look & Compute on frozen round-start snapshot.
             for &id in &ids {
                 if let Some(target) = self.select_move_target(id, true) {
-                    proposals.entry(target.pos()).or_default().push((id, target));
+                    proposals
+                        .entry(target.pos())
+                        .or_default()
+                        .push((id, target));
                 } else if self.should_solidify_discrete(id) {
                     to_solidify.push(id);
                 }
@@ -474,7 +513,7 @@ pub fn step_discrete(&mut self) -> u64 {
 }
 ```
 
-`advance_phase` — [`crates/silbot-core/src/agent.rs:136`](../crates/silbot-core/src/agent.rs#L136)
+`advance_phase` — [`crates/silbot-core/src/agent.rs:155`](../crates/silbot-core/src/agent.rs#L155)
 
 ```rust
 /// Advances the movement phase by `dt`.
@@ -482,36 +521,11 @@ pub fn step_discrete(&mut self) -> u64 {
 /// signaling the simulator to hand off cell occupancy.
 #[inline]
 pub fn advance_phase(&mut self, dt: f64, agent_speed: f64) -> Option<GridPos> {
-    if matches!(self.state, AgentState::Contracted | AgentState::Solidified) {
-        return None;
-    }
-    // Keep exact left-to-right f64 order from JS: deltaTime * AGENT_SPEED * speedMultiplier
-    self.progress += (dt * agent_speed) * self.speed_multiplier;
-    if self.progress < 1.0 {
-        return None;
-    }
-    self.progress = 0.0;
-    if self.state == AgentState::Expanding {
-        let old = GridPos::new(self.x, self.y, self.z);
-        self.prev_x = self.x;
-        self.prev_y = self.y;
-        self.prev_z = self.z;
-        self.state = AgentState::Contracting;
-        self.x = self.target_x;
-        self.y = self.target_y;
-        self.z = self.target_z;
-        Some(old)
-    } else {
-        self.prev_x = self.x;
-        self.prev_y = self.y;
-        self.prev_z = self.z;
-        self.state = AgentState::Contracted;
-        None
-    }
+    self.advance_phase_held(dt, agent_speed, false)
 }
 ```
 
-`can_move_further_for_agent` — [`crates/silbot-core/src/sim.rs:1883`](../crates/silbot-core/src/sim.rs#L1883)
+`can_move_further_for_agent` — [`crates/silbot-core/src/sim.rs:2132`](../crates/silbot-core/src/sim.rs#L2132)
 
 ```rust
 #[inline]
@@ -527,7 +541,10 @@ fn can_move_further_for_agent(&self, agent: &Agent) -> bool {
             return true;
         }
         for (dx, dy, dz) in DOWN_MOVES {
-            if self.grid.is_cavity(agent.x + dx, agent.y + dy, agent.z + dz) {
+            if self
+                .grid
+                .is_cavity(agent.x + dx, agent.y + dy, agent.z + dz)
+            {
                 return true;
             }
         }
@@ -551,7 +568,7 @@ fn can_move_further_for_agent(&self, agent: &Agent) -> bool {
 }
 ```
 
-`make_solid` — [`crates/silbot-core/src/sim.rs:1919`](../crates/silbot-core/src/sim.rs#L1919)
+`make_solid` — [`crates/silbot-core/src/sim.rs:2171`](../crates/silbot-core/src/sim.rs#L2171)
 
 ```rust
 fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
@@ -583,8 +600,7 @@ fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
         }
     }
 
-    self.solidified_world
-        .push(grid_to_world(x, y, z).to_f32());
+    self.solidified_world.push(grid_to_world(x, y, z).to_f32());
     self.solidified_count += 1;
 
     if self.solidified_count.is_multiple_of(10) {
@@ -596,7 +612,7 @@ fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
 }
 ```
 
-`scan_for_stranded_agent` — [`crates/silbot-core/src/sim.rs:774`](../crates/silbot-core/src/sim.rs#L774)
+`scan_for_stranded_agent` — [`crates/silbot-core/src/sim.rs:854`](../crates/silbot-core/src/sim.rs#L854)
 
 ```rust
 /// Scans active particles for a stranded/trapped idle particle and solidifies at most one
@@ -605,7 +621,7 @@ pub fn scan_for_stranded_agent(&mut self) -> Option<u32> {
     let mut best: Option<(bool, i32, u32)> = None;
     for &id in &self.active_ids {
         let a = &self.agents[id as usize];
-        if !a.is_idle() {
+        if !a.is_idle() || a.planned.is_some() {
             continue;
         }
         if !self.check_trapped(id) {
@@ -630,7 +646,7 @@ pub fn scan_for_stranded_agent(&mut self) -> Option<u32> {
 }
 ```
 
-`process_solidify_queue` — [`crates/silbot-core/src/sim.rs:842`](../crates/silbot-core/src/sim.rs#L842)
+`process_solidify_queue` — [`crates/silbot-core/src/sim.rs:923`](../crates/silbot-core/src/sim.rs#L923)
 
 ```rust
 /// Processes queued forced solidifications over `dt` seconds according to
@@ -677,7 +693,7 @@ pub fn process_solidify_queue(&mut self, dt: f64) -> usize {
 }
 ```
 
-`check_simulation_complete` — [`crates/silbot-core/src/sim.rs:903`](../crates/silbot-core/src/sim.rs#L903)
+`check_simulation_complete` — [`crates/silbot-core/src/sim.rs:984`](../crates/silbot-core/src/sim.rs#L984)
 
 ```rust
 /// Detects simulation completion (empty cavity or all funnels blocked with all active
@@ -689,10 +705,10 @@ pub fn check_simulation_complete(&mut self) -> bool {
     }
 
     let cavity_empty = self.grid.cavity_count() == 0;
-    let all_funnels_blocked = !self.funnels.is_empty()
-        && self.funnels.iter().all(|&f| self.is_funnel_blocked(f));
-    let all_active_trapped = !self.active_ids.is_empty()
-        && self.active_ids.iter().all(|&id| self.check_trapped(id));
+    let all_funnels_blocked =
+        !self.funnels.is_empty() && self.funnels.iter().all(|&f| self.is_funnel_blocked(f));
+    let all_active_trapped =
+        !self.active_ids.is_empty() && self.active_ids.iter().all(|&id| self.check_trapped(id));
 
     if (cavity_empty || (all_funnels_blocked && all_active_trapped))
         && !self.active_ids.is_empty()
@@ -720,7 +736,7 @@ pub fn check_simulation_complete(&mut self) -> bool {
 }
 ```
 
-`refresh_connectivity_telemetry` — [`crates/silbot-core/src/sim.rs:1054`](../crates/silbot-core/src/sim.rs#L1054)
+`refresh_connectivity_telemetry` — [`crates/silbot-core/src/sim.rs:1133`](../crates/silbot-core/src/sim.rs#L1133)
 
 ```rust
 fn refresh_connectivity_telemetry(&mut self, record_event: bool) {
@@ -801,7 +817,7 @@ flowchart TD
 | Drawn stretched | For the picture only: a sphere stretched between the two cells while expanding, squeezed into the target while contracting. |
 | Solidified: part of the wall | Its cell stops being cavity and becomes wall. The particle never moves again. |
 
-`create_agent_at` — [`crates/silbot-core/src/sim.rs:1188`](../crates/silbot-core/src/sim.rs#L1188)
+`create_agent_at` — [`crates/silbot-core/src/sim.rs:1271`](../crates/silbot-core/src/sim.rs#L1271)
 
 ```rust
 #[allow(clippy::cast_possible_truncation)]
@@ -858,7 +874,7 @@ fn create_agent_at(&mut self, x: i32, y: i32, z: i32) -> Option<u32> {
 }
 ```
 
-`can_move_further_for_agent` — [`crates/silbot-core/src/sim.rs:1883`](../crates/silbot-core/src/sim.rs#L1883)
+`can_move_further_for_agent` — [`crates/silbot-core/src/sim.rs:2132`](../crates/silbot-core/src/sim.rs#L2132)
 
 ```rust
 #[inline]
@@ -874,7 +890,10 @@ fn can_move_further_for_agent(&self, agent: &Agent) -> bool {
             return true;
         }
         for (dx, dy, dz) in DOWN_MOVES {
-            if self.grid.is_cavity(agent.x + dx, agent.y + dy, agent.z + dz) {
+            if self
+                .grid
+                .is_cavity(agent.x + dx, agent.y + dy, agent.z + dz)
+            {
                 return true;
             }
         }
@@ -898,7 +917,7 @@ fn can_move_further_for_agent(&self, agent: &Agent) -> bool {
 }
 ```
 
-`begin_expansion` — [`crates/silbot-core/src/sim.rs:1325`](../crates/silbot-core/src/sim.rs#L1325)
+`begin_expansion` — [`crates/silbot-core/src/sim.rs:1420`](../crates/silbot-core/src/sim.rs#L1420)
 
 ```rust
 fn begin_expansion(
@@ -923,35 +942,23 @@ fn begin_expansion(
         return false;
     }
     if matches!(self.connectivity, ConnectivityPolicy::Connected)
-        && !self.move_preserves_connectivity(agent_id, GridPos::new(target_x, target_y, target_z))
+        && !self
+            .move_preserves_connectivity(agent_id, GridPos::new(target_x, target_y, target_z))
     {
         self.connectivity_rejections += 1;
         return false;
     }
-    let old_pos = self.agents[agent_id as usize].pos();
-    let new_pos = GridPos::new(target_x, target_y, target_z);
-    self.record_move_memory(agent_id, old_pos, new_pos, is_falling);
-
-    let agent = &mut self.agents[agent_id as usize];
-    agent.state = AgentState::Expanding;
-    agent.prev_x = agent.x;
-    agent.prev_y = agent.y;
-    agent.prev_z = agent.z;
-    agent.target_x = target_x;
-    agent.target_y = target_y;
-    agent.target_z = target_z;
-    agent.progress = 0.0;
-    agent.speed_multiplier = if is_falling {
-        self.fall_multiplier
-    } else {
-        self.move_multiplier
-    };
-    self.grid.set_occupant(target_x, target_y, target_z, agent_id);
+    self.start_expansion(
+        agent_id,
+        GridPos::new(target_x, target_y, target_z),
+        is_falling,
+        NO_AGENT,
+    );
     true
 }
 ```
 
-`advance_phase` — [`crates/silbot-core/src/agent.rs:136`](../crates/silbot-core/src/agent.rs#L136)
+`advance_phase` — [`crates/silbot-core/src/agent.rs:155`](../crates/silbot-core/src/agent.rs#L155)
 
 ```rust
 /// Advances the movement phase by `dt`.
@@ -959,36 +966,11 @@ fn begin_expansion(
 /// signaling the simulator to hand off cell occupancy.
 #[inline]
 pub fn advance_phase(&mut self, dt: f64, agent_speed: f64) -> Option<GridPos> {
-    if matches!(self.state, AgentState::Contracted | AgentState::Solidified) {
-        return None;
-    }
-    // Keep exact left-to-right f64 order from JS: deltaTime * AGENT_SPEED * speedMultiplier
-    self.progress += (dt * agent_speed) * self.speed_multiplier;
-    if self.progress < 1.0 {
-        return None;
-    }
-    self.progress = 0.0;
-    if self.state == AgentState::Expanding {
-        let old = GridPos::new(self.x, self.y, self.z);
-        self.prev_x = self.x;
-        self.prev_y = self.y;
-        self.prev_z = self.z;
-        self.state = AgentState::Contracting;
-        self.x = self.target_x;
-        self.y = self.target_y;
-        self.z = self.target_z;
-        Some(old)
-    } else {
-        self.prev_x = self.x;
-        self.prev_y = self.y;
-        self.prev_z = self.z;
-        self.state = AgentState::Contracted;
-        None
-    }
+    self.advance_phase_held(dt, agent_speed, false)
 }
 ```
 
-`render_pose` — [`crates/silbot-core/src/agent.rs:169`](../crates/silbot-core/src/agent.rs#L169)
+`render_pose` — [`crates/silbot-core/src/agent.rs:200`](../crates/silbot-core/src/agent.rs#L200)
 
 ```rust
 /// Computes the stretched/squeezed visual pose for GPU instancing.
@@ -1019,7 +1001,7 @@ pub fn render_pose(&self) -> AgentPose {
 }
 ```
 
-`make_solid` — [`crates/silbot-core/src/sim.rs:1919`](../crates/silbot-core/src/sim.rs#L1919)
+`make_solid` — [`crates/silbot-core/src/sim.rs:2171`](../crates/silbot-core/src/sim.rs#L2171)
 
 ```rust
 fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
@@ -1051,8 +1033,7 @@ fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
         }
     }
 
-    self.solidified_world
-        .push(grid_to_world(x, y, z).to_f32());
+    self.solidified_world.push(grid_to_world(x, y, z).to_f32());
     self.solidified_count += 1;
 
     if self.solidified_count.is_multiple_of(10) {
@@ -1132,6 +1113,7 @@ flowchart TD
 - Every cell is visited at most once per injection (a generation stamp on the lattice), so a ring of particles cannot push itself forever.
 - A particle found with no move left solidifies on the spot. This is how the fill grows from the bottom of the cavity.
 - The page draws the chain of the selected particle as a dashed line through the particles it pushes.
+- With the push order set to outward (push_order: outward, adapted from sohilthakur11/SILBOT-xx), the chain is planned first and only the pushed particle expands; each particle ahead starts once the one behind it is fully expanded toward it, and contractions run back from the free end.
 
 | Step | What happens |
 | --- | --- |
@@ -1150,7 +1132,7 @@ flowchart TD
 | Begin to expand into it | The cell is reserved and the particle starts its move (chart 2). The push succeeded at this link. |
 | Create the new particle above the mouth | Back at the funnel: the mouth is being vacated, so the new particle is created one cell above it and expands down into it. |
 
-`inject_particle` — [`crates/silbot-core/src/sim.rs:1374`](../crates/silbot-core/src/sim.rs#L1374)
+`inject_particle` — [`crates/silbot-core/src/sim.rs:1492`](../crates/silbot-core/src/sim.rs#L1492)
 
 ```rust
 /// Injects one particle at `funnel_node`, triggering a recursive push chain if occupied
@@ -1182,12 +1164,18 @@ pub fn inject_particle(&mut self, funnel_node: GridPos) {
     }
 
     if let Some(agent_id) = self.create_agent_at(funnel_node.x, feed_y, funnel_node.z) {
-        self.begin_expansion(agent_id, funnel_node.x, spawn_y, funnel_node.z, false, true);
+        let started =
+            self.begin_expansion(agent_id, funnel_node.x, spawn_y, funnel_node.z, false, true);
+        if started && matches!(self.push_order, PushOrder::Outward) {
+            // The new particle is expanded toward the mouth: it holds there until
+            // the pushed particle has left the mouth.
+            self.agents[agent_id as usize].waits_for = blocking;
+        }
     }
 }
 ```
 
-`create_agent_at` — [`crates/silbot-core/src/sim.rs:1188`](../crates/silbot-core/src/sim.rs#L1188)
+`create_agent_at` — [`crates/silbot-core/src/sim.rs:1271`](../crates/silbot-core/src/sim.rs#L1271)
 
 ```rust
 #[allow(clippy::cast_possible_truncation)]
@@ -1244,16 +1232,19 @@ fn create_agent_at(&mut self, x: i32, y: i32, z: i32) -> Option<u32> {
 }
 ```
 
-`trigger_push` — [`crates/silbot-core/src/sim.rs:1407`](../crates/silbot-core/src/sim.rs#L1407)
+`trigger_push` — [`crates/silbot-core/src/sim.rs:1531`](../crates/silbot-core/src/sim.rs#L1531)
 
 ```rust
 fn trigger_push(&mut self, agent_id: u32) -> bool {
     self.grid.begin_visit();
+    if matches!(self.push_order, PushOrder::Outward) {
+        return self.trigger_push_outward(agent_id);
+    }
     self.trigger_push_inner(agent_id)
 }
 ```
 
-`trigger_push_inner` — [`crates/silbot-core/src/sim.rs:1412`](../crates/silbot-core/src/sim.rs#L1412)
+`trigger_push_inner` — [`crates/silbot-core/src/sim.rs:1654`](../crates/silbot-core/src/sim.rs#L1654)
 
 ```rust
 fn trigger_push_inner(&mut self, agent_id: u32) -> bool {
@@ -1300,7 +1291,7 @@ fn trigger_push_inner(&mut self, agent_id: u32) -> bool {
 }
 ```
 
-`find_move_target` — [`crates/silbot-core/src/sim.rs:1455`](../crates/silbot-core/src/sim.rs#L1455)
+`find_move_target` — [`crates/silbot-core/src/sim.rs:1697`](../crates/silbot-core/src/sim.rs#L1697)
 
 ```rust
 /// Exact legacy move target selection (100% parity for default `SimConfig`).
@@ -1379,7 +1370,7 @@ fn find_move_target(&self, agent: &Agent) -> Option<MoveTarget> {
 }
 ```
 
-`make_solid` — [`crates/silbot-core/src/sim.rs:1919`](../crates/silbot-core/src/sim.rs#L1919)
+`make_solid` — [`crates/silbot-core/src/sim.rs:2171`](../crates/silbot-core/src/sim.rs#L2171)
 
 ```rust
 fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
@@ -1411,8 +1402,7 @@ fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
         }
     }
 
-    self.solidified_world
-        .push(grid_to_world(x, y, z).to_f32());
+    self.solidified_world.push(grid_to_world(x, y, z).to_f32());
     self.solidified_count += 1;
 
     if self.solidified_count.is_multiple_of(10) {
@@ -1424,7 +1414,7 @@ fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
 }
 ```
 
-`begin_expansion` — [`crates/silbot-core/src/sim.rs:1325`](../crates/silbot-core/src/sim.rs#L1325)
+`begin_expansion` — [`crates/silbot-core/src/sim.rs:1420`](../crates/silbot-core/src/sim.rs#L1420)
 
 ```rust
 fn begin_expansion(
@@ -1449,30 +1439,18 @@ fn begin_expansion(
         return false;
     }
     if matches!(self.connectivity, ConnectivityPolicy::Connected)
-        && !self.move_preserves_connectivity(agent_id, GridPos::new(target_x, target_y, target_z))
+        && !self
+            .move_preserves_connectivity(agent_id, GridPos::new(target_x, target_y, target_z))
     {
         self.connectivity_rejections += 1;
         return false;
     }
-    let old_pos = self.agents[agent_id as usize].pos();
-    let new_pos = GridPos::new(target_x, target_y, target_z);
-    self.record_move_memory(agent_id, old_pos, new_pos, is_falling);
-
-    let agent = &mut self.agents[agent_id as usize];
-    agent.state = AgentState::Expanding;
-    agent.prev_x = agent.x;
-    agent.prev_y = agent.y;
-    agent.prev_z = agent.z;
-    agent.target_x = target_x;
-    agent.target_y = target_y;
-    agent.target_z = target_z;
-    agent.progress = 0.0;
-    agent.speed_multiplier = if is_falling {
-        self.fall_multiplier
-    } else {
-        self.move_multiplier
-    };
-    self.grid.set_occupant(target_x, target_y, target_z, agent_id);
+    self.start_expansion(
+        agent_id,
+        GridPos::new(target_x, target_y, target_z),
+        is_falling,
+        NO_AGENT,
+    );
     true
 }
 ```
@@ -1556,7 +1534,7 @@ flowchart TD
 | Crawl sideways | It moves one cell sideways, at the sideways speed. |
 | No move | The particle stays. If no cell of the rule is cavity at all, it will solidify (chart 5). |
 
-`find_move_target` — [`crates/silbot-core/src/sim.rs:1455`](../crates/silbot-core/src/sim.rs#L1455)
+`find_move_target` — [`crates/silbot-core/src/sim.rs:1697`](../crates/silbot-core/src/sim.rs#L1697)
 
 ```rust
 /// Exact legacy move target selection (100% parity for default `SimConfig`).
@@ -1712,7 +1690,7 @@ flowchart TD
 | Solidify them one by one | One particle per interval, so the end of the run is visible. |
 | Run complete | Set once the queue is empty. The page shows Run ended. |
 
-`update` — [`crates/silbot-core/src/sim.rs:2206`](../crates/silbot-core/src/sim.rs#L2206)
+`update` — [`crates/silbot-core/src/sim.rs:2460`](../crates/silbot-core/src/sim.rs#L2460)
 
 ```rust
 /// Advances the simulation by `dt` seconds.
@@ -1735,13 +1713,26 @@ pub fn update(&mut self, dt: f64) {
     }
 
     if matches!(self.scheduler, SchedulerMode::Continuous) {
+        // Rounds are only counted while something can happen.
+        let round_running = !self.active_ids.is_empty()
+            && (self.is_auto_filling
+                || self
+                    .active_ids
+                    .iter()
+                    .any(|&id| !self.agents[id as usize].is_idle()));
+        let outward = matches!(self.push_order, PushOrder::Outward);
         // Single-pass in-place compaction: zero heap allocations, exact creation order.
         let mut write = 0;
         let len = self.active_ids.len();
         let speed = self.agent_speed;
         for read in 0..len {
             let id = self.active_ids[read];
-            let handed_off = self.agents[id as usize].advance_phase(dt, speed);
+            let hold = outward && self.must_hold(&self.agents[id as usize]);
+            let was_contracting = self.agents[id as usize].state == AgentState::Contracting;
+            let handed_off = self.agents[id as usize].advance_phase_held(dt, speed, hold);
+            if was_contracting && self.agents[id as usize].state == AgentState::Contracted {
+                self.round_contracted += 1;
+            }
             if let Some(old) = handed_off {
                 self.grid.clear_occupant_if(old.x, old.y, old.z, id);
                 let a = &self.agents[id as usize];
@@ -1750,7 +1741,7 @@ pub fn update(&mut self, dt: f64) {
 
             let should_solidify = {
                 let a = &self.agents[id as usize];
-                a.is_idle() && !self.can_move_further_for_agent(a)
+                a.is_idle() && a.planned.is_none() && !self.can_move_further_for_agent(a)
             };
             if should_solidify {
                 self.make_solid(id, false);
@@ -1760,6 +1751,18 @@ pub fn update(&mut self, dt: f64) {
             }
         }
         self.active_ids.truncate(write);
+        if outward {
+            self.start_pointed_expansions();
+        }
+        if round_running {
+            self.round_timer += dt;
+            let duration = self.round_duration();
+            // Small tolerance so a frame of exactly one round closes it.
+            while self.round_timer >= duration - 1e-9 {
+                self.round_timer = (self.round_timer - duration).max(0.0);
+                self.finish_round();
+            }
+        }
     } else {
         let _ = self.step_discrete();
     }
@@ -1790,7 +1793,7 @@ pub fn update(&mut self, dt: f64) {
 }
 ```
 
-`can_move_further_for_agent` — [`crates/silbot-core/src/sim.rs:1883`](../crates/silbot-core/src/sim.rs#L1883)
+`can_move_further_for_agent` — [`crates/silbot-core/src/sim.rs:2132`](../crates/silbot-core/src/sim.rs#L2132)
 
 ```rust
 #[inline]
@@ -1806,7 +1809,10 @@ fn can_move_further_for_agent(&self, agent: &Agent) -> bool {
             return true;
         }
         for (dx, dy, dz) in DOWN_MOVES {
-            if self.grid.is_cavity(agent.x + dx, agent.y + dy, agent.z + dz) {
+            if self
+                .grid
+                .is_cavity(agent.x + dx, agent.y + dy, agent.z + dz)
+            {
                 return true;
             }
         }
@@ -1830,7 +1836,7 @@ fn can_move_further_for_agent(&self, agent: &Agent) -> bool {
 }
 ```
 
-`make_solid` — [`crates/silbot-core/src/sim.rs:1919`](../crates/silbot-core/src/sim.rs#L1919)
+`make_solid` — [`crates/silbot-core/src/sim.rs:2171`](../crates/silbot-core/src/sim.rs#L2171)
 
 ```rust
 fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
@@ -1862,8 +1868,7 @@ fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
         }
     }
 
-    self.solidified_world
-        .push(grid_to_world(x, y, z).to_f32());
+    self.solidified_world.push(grid_to_world(x, y, z).to_f32());
     self.solidified_count += 1;
 
     if self.solidified_count.is_multiple_of(10) {
@@ -1875,7 +1880,7 @@ fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
 }
 ```
 
-`scan_for_stranded_agent` — [`crates/silbot-core/src/sim.rs:774`](../crates/silbot-core/src/sim.rs#L774)
+`scan_for_stranded_agent` — [`crates/silbot-core/src/sim.rs:854`](../crates/silbot-core/src/sim.rs#L854)
 
 ```rust
 /// Scans active particles for a stranded/trapped idle particle and solidifies at most one
@@ -1884,7 +1889,7 @@ pub fn scan_for_stranded_agent(&mut self) -> Option<u32> {
     let mut best: Option<(bool, i32, u32)> = None;
     for &id in &self.active_ids {
         let a = &self.agents[id as usize];
-        if !a.is_idle() {
+        if !a.is_idle() || a.planned.is_some() {
             continue;
         }
         if !self.check_trapped(id) {
@@ -1909,7 +1914,7 @@ pub fn scan_for_stranded_agent(&mut self) -> Option<u32> {
 }
 ```
 
-`check_trapped` — [`crates/silbot-core/src/sim.rs:724`](../crates/silbot-core/src/sim.rs#L724)
+`check_trapped` — [`crates/silbot-core/src/sim.rs:804`](../crates/silbot-core/src/sim.rs#L804)
 
 ```rust
 /// Returns `true` if `agent_id` is currently idle and trapped (no unblocked candidate move
@@ -1963,7 +1968,7 @@ pub fn check_trapped(&self, agent_id: u32) -> bool {
 }
 ```
 
-`check_simulation_complete` — [`crates/silbot-core/src/sim.rs:903`](../crates/silbot-core/src/sim.rs#L903)
+`check_simulation_complete` — [`crates/silbot-core/src/sim.rs:984`](../crates/silbot-core/src/sim.rs#L984)
 
 ```rust
 /// Detects simulation completion (empty cavity or all funnels blocked with all active
@@ -1975,10 +1980,10 @@ pub fn check_simulation_complete(&mut self) -> bool {
     }
 
     let cavity_empty = self.grid.cavity_count() == 0;
-    let all_funnels_blocked = !self.funnels.is_empty()
-        && self.funnels.iter().all(|&f| self.is_funnel_blocked(f));
-    let all_active_trapped = !self.active_ids.is_empty()
-        && self.active_ids.iter().all(|&id| self.check_trapped(id));
+    let all_funnels_blocked =
+        !self.funnels.is_empty() && self.funnels.iter().all(|&f| self.is_funnel_blocked(f));
+    let all_active_trapped =
+        !self.active_ids.is_empty() && self.active_ids.iter().all(|&id| self.check_trapped(id));
 
     if (cavity_empty || (all_funnels_blocked && all_active_trapped))
         && !self.active_ids.is_empty()
@@ -2006,7 +2011,7 @@ pub fn check_simulation_complete(&mut self) -> bool {
 }
 ```
 
-`remove_funnels` — [`crates/silbot-core/src/sim.rs:676`](../crates/silbot-core/src/sim.rs#L676)
+`remove_funnels` — [`crates/silbot-core/src/sim.rs:756`](../crates/silbot-core/src/sim.rs#L756)
 
 ```rust
 /// Dynamic funnel removal (S#26, ported from PR #2 `removeFunnels`).
@@ -2023,7 +2028,7 @@ pub fn remove_funnels(&mut self) -> usize {
 }
 ```
 
-`force_solidify_all` — [`crates/silbot-core/src/sim.rs:804`](../crates/silbot-core/src/sim.rs#L804)
+`force_solidify_all` — [`crates/silbot-core/src/sim.rs:884`](../crates/silbot-core/src/sim.rs#L884)
 
 ```rust
 /// Stops auto-fill and queues all remaining active agents bottom-up for gradual solidification
@@ -2058,14 +2063,15 @@ pub fn force_solidify_all(&mut self) -> usize {
         self.solidify_queue.push_back(id);
     }
     if added > 0 {
-        self.logs
-            .push(format!("Force solidify queued for {added} active agent(s)."));
+        self.logs.push(format!(
+            "Force solidify queued for {added} active agent(s)."
+        ));
     }
     added
 }
 ```
 
-`process_solidify_queue` — [`crates/silbot-core/src/sim.rs:842`](../crates/silbot-core/src/sim.rs#L842)
+`process_solidify_queue` — [`crates/silbot-core/src/sim.rs:923`](../crates/silbot-core/src/sim.rs#L923)
 
 ```rust
 /// Processes queued forced solidifications over `dt` seconds according to
@@ -2203,7 +2209,7 @@ flowchart TD
 | Solidify | The particle becomes wall (chart 5). |
 | Round counted | The round and its activations are added to the telemetry the status panel shows. |
 
-`step_discrete` — [`crates/silbot-core/src/sim.rs:2048`](../crates/silbot-core/src/sim.rs#L2048)
+`step_discrete` — [`crates/silbot-core/src/sim.rs:2299`](../crates/silbot-core/src/sim.rs#L2299)
 
 ```rust
 /// Executes a single discrete scheduler round (returns the number of particle activations).
@@ -2243,7 +2249,10 @@ pub fn step_discrete(&mut self) -> u64 {
             // Phase 1: Simultaneous Look & Compute on frozen round-start snapshot.
             for &id in &ids {
                 if let Some(target) = self.select_move_target(id, true) {
-                    proposals.entry(target.pos()).or_default().push((id, target));
+                    proposals
+                        .entry(target.pos())
+                        .or_default()
+                        .push((id, target));
                 } else if self.should_solidify_discrete(id) {
                     to_solidify.push(id);
                 }
@@ -2361,7 +2370,7 @@ pub fn step_discrete(&mut self) -> u64 {
 }
 ```
 
-`select_fair_async_subset` — [`crates/silbot-core/src/sim.rs:2008`](../crates/silbot-core/src/sim.rs#L2008)
+`select_fair_async_subset` — [`crates/silbot-core/src/sim.rs:2259`](../crates/silbot-core/src/sim.rs#L2259)
 
 ```rust
 fn select_fair_async_subset(&mut self) -> Vec<u32> {
@@ -2405,12 +2414,16 @@ fn select_fair_async_subset(&mut self) -> Vec<u32> {
 }
 ```
 
-`select_move_target` — [`crates/silbot-core/src/sim.rs:1530`](../crates/silbot-core/src/sim.rs#L1530)
+`select_move_target` — [`crates/silbot-core/src/sim.rs:1772`](../crates/silbot-core/src/sim.rs#L1772)
 
 ```rust
 /// General move selection honoring `OrientationModel`, `MemoryModel`, `AlgorithmMode`,
 /// `CommunicationModel`, and `ConnectivityPolicy`.
-fn select_move_target(&mut self, agent_id: u32, require_unoccupied: bool) -> Option<MoveTarget> {
+fn select_move_target(
+    &mut self,
+    agent_id: u32,
+    require_unoccupied: bool,
+) -> Option<MoveTarget> {
     let agent = self.agents[agent_id as usize];
     let in_cavity = self.grid.is_cavity(agent.x, agent.y, agent.z);
 
@@ -2647,7 +2660,7 @@ fn select_move_target(&mut self, agent_id: u32, require_unoccupied: bool) -> Opt
 }
 ```
 
-`commit_discrete_move` — [`crates/silbot-core/src/sim.rs:1964`](../crates/silbot-core/src/sim.rs#L1964)
+`commit_discrete_move` — [`crates/silbot-core/src/sim.rs:2215`](../crates/silbot-core/src/sim.rs#L2215)
 
 ```rust
 fn commit_discrete_move(&mut self, agent_id: u32, target: MoveTarget) {
@@ -2679,7 +2692,7 @@ fn commit_discrete_move(&mut self, agent_id: u32, target: MoveTarget) {
 }
 ```
 
-`should_solidify_discrete` — [`crates/silbot-core/src/sim.rs:1992`](../crates/silbot-core/src/sim.rs#L1992)
+`should_solidify_discrete` — [`crates/silbot-core/src/sim.rs:2243`](../crates/silbot-core/src/sim.rs#L2243)
 
 ```rust
 #[inline]
@@ -2691,7 +2704,7 @@ fn should_solidify_discrete(&self, agent_id: u32) -> bool {
 }
 ```
 
-`make_solid` — [`crates/silbot-core/src/sim.rs:1919`](../crates/silbot-core/src/sim.rs#L1919)
+`make_solid` — [`crates/silbot-core/src/sim.rs:2171`](../crates/silbot-core/src/sim.rs#L2171)
 
 ```rust
 fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
@@ -2723,8 +2736,7 @@ fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
         }
     }
 
-    self.solidified_world
-        .push(grid_to_world(x, y, z).to_f32());
+    self.solidified_world.push(grid_to_world(x, y, z).to_f32());
     self.solidified_count += 1;
 
     if self.solidified_count.is_multiple_of(10) {
@@ -2813,7 +2825,7 @@ flowchart TD
 | Draw the 2D marks | Selection ring, acting ring, arrows, orientation gizmos and particle numbers, projected by the engine. |
 | Update the page | Only when the engine reported a change: the run state, the selection, the caption or the log. |
 
-`start` — [`web/app.js:633`](../web/app.js#L633)
+`start` — [`web/app.js:634`](../web/app.js#L634)
 
 ```js
 async function start() {
@@ -3126,7 +3138,7 @@ pub fn mount_app(canvas: HtmlCanvasElement, seed_opt: Option<u32>) -> Result<Sil
 }
 ```
 
-`applyPalette` — [`web/app.js:310`](../web/app.js#L310)
+`applyPalette` — [`web/app.js:311`](../web/app.js#L311)
 
 ```js
 function applyPalette(animate = true) {
@@ -3169,7 +3181,7 @@ fn build_config(settings: &Map<String, Value>) -> Result<(SimConfig, Preset), St
 }
 ```
 
-`frame` — [`web/app.js:603`](../web/app.js#L603)
+`frame` — [`web/app.js:604`](../web/app.js#L604)
 
 ```js
 function frame(ts) {
@@ -3774,5 +3786,333 @@ function syncRun() {
   if (discreteShown !== stats.discrete) fillPlayback(stats.discrete);
   drawHud();
   drawLegend();
+}
+```
+
+---
+
+## 8. The planar model
+
+The paper model of D'Angelo et al. (AAMAS 2020) on the triangular lattice, a separate mode from the 3D demo (adapted from sohilthakur11/SILBOT-xx). A fair adversary activates every particle once per pass, in a seeded random order. A particle looks at the 19 nodes within two hops, in its own frame, and its algorithm's rules decide one expansion or contraction. Asynchronously the Act comes at a later turn, on what may by then be a stale view.
+
+```mermaid
+flowchart TD
+    classDef k_entry fill:#e8eefd,stroke:#2f5bea,color:#111,stroke-width:1.5px
+    classDef k_step fill:#ffffff,stroke:#9aa1ad,color:#111
+    classDef k_decision fill:#fff4dc,stroke:#d18b00,color:#111
+    classDef k_end fill:#e3f6e8,stroke:#1f9d55,color:#111,stroke-width:1.5px
+    classDef k_out fill:#f1f2f5,stroke:#9aa1ad,color:#333
+    subgraph lane0["Scheduler"]
+        event(["One scheduler event<br/><small>step()</small>"])
+        pass{"Has every particle had a turn?<br/><small>end of the pass</small>"}
+        quiet{"Would no particle act?<br/><small>is_quiescent()</small>"}
+        end(["The run ends<br/><small>then checked against Theorem 5.1</small>"])
+        order["A fresh fair order<br/><small>rng.shuffle(order)</small>"]
+        pick["The next particle in the order<br/><small>order[order_pos]</small>"]
+    end
+    subgraph lane1["Look"]
+        pending{"Holding a committed action?<br/><small>asynchronous only</small>"}
+        delay{"Does the adversary delay it?<br/><small>Act delay k</small>"}
+        later[/"Keep it for a later turn"/]
+        look["Look: its 2-hop view<br/><small>19 nodes, in its own frame</small>"]
+        rule["Apply LESC or CHLE<br/><small>analyse(view, algo, contract)</small>"]
+        fires{"Does a rule fire?"}
+        idle[/"Done for this round<br/><small>mark_done(i)</small>"/]
+    end
+    subgraph lane2["Act"]
+        seq{"Sequential scheduler?<br/><small>Look + Act atomic</small>"}
+        commit[/"Commit; act at its next turn<br/><small>pending = action</small>"/]
+        act["Act on the configuration as it is now<br/><small>act(i, pending)</small>"]
+        check["Still connected?<br/><small>check_invariants()</small>"]
+        done(["Done for this round<br/><small>mark_done(i)</small>"])
+    end
+    class event k_entry
+    class pass k_decision
+    class quiet k_decision
+    class end k_end
+    class order k_step
+    class pick k_step
+    class pending k_decision
+    class delay k_decision
+    class later k_out
+    class look k_step
+    class rule k_step
+    class fires k_decision
+    class idle k_out
+    class seq k_decision
+    class commit k_out
+    class act k_step
+    class check k_step
+    class done k_end
+    event --> pass
+    pass -- "yes" --> quiet
+    pass -- "no" --> pick
+    quiet -- "yes" --> end
+    quiet -- "no" --> order
+    order --> pick
+    pick --> pending
+    pending -- "yes" --> delay
+    pending -- "no" --> look
+    delay -- "yes" --> later
+    delay -- "no" --> act
+    look --> rule
+    rule --> fires
+    fires -- "no" --> idle
+    fires -- "yes" --> seq
+    seq -- "yes" --> act
+    seq -- "no" --> commit
+    act --> check
+    check --> done
+```
+
+- Exterior awareness is given by the simulator: a flood fill from outside the configuration labels every empty node a hole node (in) or exterior (out). A particle reads only the labels inside its view.
+- A round ends when every particle has had its turn: a Look that decides nothing, or an Act. The page reports each round in words.
+- The connectivity check is Theorem 5.1's invariant, tested after every move; a break is counted, not prevented. docs/chle.md lists the runs that break it.
+- Every run is reproducible from its seed: the command-line tool (silbot run SPEC) and this page give the same final status (scripts/check-wasm-parity.mjs).
+
+| Step | What happens |
+| --- | --- |
+| One scheduler event | Each call is one Look or one Act of one particle; the replay bar counts these events. |
+| Has every particle had a turn? | A pass is one fair activation of every particle, in a shuffled order. |
+| Would no particle act? | No action is pending and no rule fires for anyone: nothing will ever change again. The round limit is checked here too. |
+| The run ends | The verdict: are the holes compacted, and do the contracted particles form a team of one to three mutually adjacent leaders? |
+| A fresh fair order | The seeded generator (SplitMix64) shuffles the particles for the next pass. |
+| The next particle in the order | The adversary's choice: which particle is activated now. |
+| Holding a committed action? | Asynchronously a Look and its Act are two events; the particle carries the decision between them. |
+| Does the adversary delay it? | With an act delay k, each Act is deferred with probability k/(k+1), so views get staler. |
+| Keep it for a later turn | The particle stays committed; another particle may move meanwhile. |
+| Look: its 2-hop view | Each node as contracted, expanded, hole node or exterior, rotated and mirrored into the particle's own frame. |
+| Apply LESC or CHLE | An expanded particle contracts if its target is empty; a contracted one follows Algorithm 1 (LESC) or 2 (CHLE). |
+| Does a rule fire? | The inspector on the page shows the rule that fired, or why none did. |
+| Done for this round | Nothing to do now. Once every particle is done, the round closes and is recorded. |
+| Sequential scheduler? | Sequentially the particle acts at once, on the view it just took. |
+| Commit; act at its next turn | Asynchronously the decision waits for the particle's next activation. |
+| Act on the configuration as it is now | An expansion is blocked if the edge is already taken from the other side; a contraction if its target is now occupied. Either way the particle stays as it was. |
+| Still connected? | Theorem 5.1: occupied and semi-occupied nodes stay connected. A break is counted, with the first event that caused it. |
+| Done for this round | The particle has had its turn; when all have, the round is recorded with its moves in words. |
+
+`step` — [`crates/silbot-core/src/planar/sim.rs:697`](../crates/silbot-core/src/planar/sim.rs#L697)
+
+```rust
+/// One scheduler event. Returns false once the run has finished.
+pub fn step(&mut self) -> bool {
+    if self.is_finished() {
+        return false;
+    }
+    if self.order_pos >= self.order.len() {
+        // End of a pass: termination checks, then a fresh fair order.
+        if !self.order.is_empty() && self.is_quiescent() {
+            self.finish_with(Finish::Quiescent);
+            return false;
+        }
+        if self.rounds >= self.opts.max_rounds {
+            self.finish_with(Finish::Limit);
+            return false;
+        }
+        self.order = (0..self.particles.len()).collect();
+        self.rng.shuffle(&mut self.order);
+        self.order_pos = 0;
+    }
+    if self.opts.max_steps > 0 && self.events >= self.opts.max_steps {
+        self.finish_with(Finish::StepLimit);
+        return false;
+    }
+    let i = self.order[self.order_pos];
+    self.order_pos += 1;
+
+    match self.opts.sched {
+        Sched::Sequential => {
+            let d = self.decide(i);
+            self.push(
+                i,
+                EventKind::Look {
+                    decision: d.map(|p| (p.action, p.rule)),
+                },
+            );
+            if let Some(p) = d {
+                self.act(i, p);
+            }
+            self.mark_done(i);
+        }
+        Sched::Async => match self.particles[i].pending.take() {
+            None => {
+                let d = self.decide(i);
+                self.push(
+                    i,
+                    EventKind::Look {
+                        decision: d.map(|p| (p.action, p.rule)),
+                    },
+                );
+                match d {
+                    Some(p) => self.particles[i].pending = Some(p),
+                    None => self.mark_done(i),
+                }
+            }
+            Some(p) => {
+                let k = self.opts.delay as usize;
+                if k > 0 && self.rng.below(k + 1) != 0 {
+                    self.particles[i].pending = Some(p); // adversary delays this Act
+                } else {
+                    self.act(i, p);
+                    self.mark_done(i);
+                }
+            }
+        },
+    }
+    true
+}
+```
+
+`is_quiescent` — [`crates/silbot-core/src/planar/sim.rs:689`](../crates/silbot-core/src/planar/sim.rs#L689)
+
+```rust
+/// Nothing pending and no particle would act on a fresh look.
+pub fn is_quiescent(&mut self) -> bool {
+    if self.particles.iter().any(|p| p.pending.is_some()) {
+        return false;
+    }
+    (0..self.particles.len()).all(|i| self.analyse(i).decision.is_none())
+}
+```
+
+`view_of` — [`crates/silbot-core/src/planar/sim.rs:541`](../crates/silbot-core/src/planar/sim.rs#L541)
+
+```rust
+/// The particle's 2-hop view, in its own frame.
+pub fn view_of(&mut self, i: usize) -> View {
+    self.refresh_holes();
+    let p = &self.particles[i];
+    let (node, o) = (p.node, p.orient);
+    let exp_local = p.exp.map(|g| o.to_local_dir(g));
+    View::build(exp_local, |l| {
+        let g = o.to_global_offset(l);
+        self.sense((node.0 + g.0, node.1 + g.1))
+    })
+}
+```
+
+`analyse` — [`crates/silbot-core/src/planar/rules.rs:166`](../crates/silbot-core/src/planar/rules.rs#L166)
+
+```rust
+/// Evaluate the algorithm for the observing particle.
+pub fn analyse(view: &View, algo: Algo, contract: ContractRule) -> Analysis {
+    if let Some(t) = view.expanded_toward {
+        return analyse_expanded(view, t, algo, contract);
+    }
+    match algo {
+        Algo::Lesc => lesc(view),
+        Algo::Chle => chle(view),
+    }
+}
+```
+
+`mark_done` — [`crates/silbot-core/src/planar/sim.rs:642`](../crates/silbot-core/src/planar/sim.rs#L642)
+
+```rust
+fn mark_done(&mut self, i: usize) {
+    if !self.done_this_round[i] {
+        self.done_this_round[i] = true;
+        self.done_count += 1;
+        if self.done_count == self.particles.len() {
+            self.rounds += 1;
+            self.done_this_round.iter_mut().for_each(|d| *d = false);
+            self.done_count = 0;
+            self.close_round(true);
+        }
+    }
+}
+```
+
+`act` — [`crates/silbot-core/src/planar/sim.rs:590`](../crates/silbot-core/src/planar/sim.rs#L590)
+
+```rust
+/// Execute a committed action against the CURRENT configuration.
+fn act(&mut self, i: usize, pending: Pending) {
+    match pending.action {
+        Action::Expand(dir) => {
+            let target = neighbor(self.particles[i].node, dir);
+            // Same edge already taken by the neighbour expanding toward us?
+            let taken = self
+                .occ
+                .get(&target)
+                .is_some_and(|&j| self.particles[j].exp == Some(opposite(dir)));
+            if taken || self.particles[i].exp.is_some() {
+                self.blocked_expansions += 1;
+                self.round_moves.blocked_expansions += 1;
+                self.push(i, EventKind::ExpandBlocked { dir });
+            } else {
+                self.particles[i].exp = Some(dir);
+                self.expansions += 1;
+                self.round_moves.expansions += 1;
+                self.holes_dirty = true; // matters for walls = contracted
+                self.push(
+                    i,
+                    EventKind::Expand {
+                        dir,
+                        rule: pending.rule,
+                    },
+                );
+                self.check_invariants();
+            }
+        }
+        Action::Contract => {
+            let p = &self.particles[i];
+            let (from, to) = (p.node, p.target().expect("contract while contracted"));
+            if self.occ.contains_key(&to) {
+                self.blocked_contractions += 1;
+                self.round_moves.blocked_contractions += 1;
+                self.push(i, EventKind::ContractBlocked { to });
+            } else {
+                self.occ.remove(&from);
+                self.occ.insert(to, i);
+                let p = &mut self.particles[i];
+                p.node = to;
+                p.exp = None;
+                self.contractions += 1;
+                self.round_moves.contractions += 1;
+                self.holes_dirty = true;
+                self.push(i, EventKind::Contract { from, to });
+                self.check_invariants();
+            }
+        }
+    }
+}
+```
+
+`check_invariants` — [`crates/silbot-core/src/planar/sim.rs:792`](../crates/silbot-core/src/planar/sim.rs#L792)
+
+```rust
+/// Theorem 5.1: occupied ∪ semi-occupied nodes stay connected.
+fn check_invariants(&mut self) {
+    let mut nodes: BTreeSet<Hex> = self.occ.keys().copied().collect();
+    nodes.extend(self.semi_occupied());
+    let start = *nodes.iter().next().expect("non-empty");
+    let mut seen = BTreeSet::from([start]);
+    let mut stack = vec![start];
+    while let Some(h) = stack.pop() {
+        for n in neighbors(h) {
+            if nodes.contains(&n) && seen.insert(n) {
+                stack.push(n);
+            }
+        }
+    }
+    if seen.len() != nodes.len() {
+        self.violations += 1;
+        if self.first_violation.is_none() {
+            self.first_violation = Some(Violation {
+                event: self.events - 1,
+                what: format!(
+                    "occupied+semi-occupied nodes split: {} of {} reachable",
+                    seen.len(),
+                    nodes.len()
+                ),
+            });
+        }
+    }
+    debug_assert_eq!(
+        self.occ.len(),
+        self.particles.len(),
+        "two particles on one node"
+    );
 }
 ```

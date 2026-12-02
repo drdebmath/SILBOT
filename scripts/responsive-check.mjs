@@ -129,6 +129,40 @@ if (await openSim("", { width: 375, height: 812, mobile: true, scale: 2 })) {
   check("phone: the view cube steps aside (the camera button and a drag do its work)", await js("getComputedStyle(document.getElementById('view_cube')).display === 'none'"));
 }
 
+// The planar paper-model page (web/planar.html), fresh and with a particle inspected.
+const PLANAR = ["toolbar", "settings", "model_notes", "hud", "legend", "tools", "timeline", "inspector"];
+const planarLayout = async () => {
+  await frames(3);
+  return js(`(() => {
+  const shown = (e) => e && !e.hidden && getComputedStyle(e).display !== "none" && getComputedStyle(e).visibility !== "hidden";
+  const rects = ${JSON.stringify(PLANAR)}.map((id) => [id, document.getElementById(id)]).filter(([, e]) => shown(e)).map(([id, e]) => [id, e.getBoundingClientRect()]);
+  const overlaps = [];
+  for (let a = 0; a < rects.length; a++) for (let b = a + 1; b < rects.length; b++) {
+    const [n1, r1] = rects[a], [n2, r2] = rects[b];
+    if (r1.left < r2.right - 1 && r2.left < r1.right - 1 && r1.top < r2.bottom - 1 && r2.top < r1.bottom - 1) overlaps.push(n1 + "/" + n2);
+  }
+  const offscreen = rects.filter(([, r]) => r.left < -1 || r.right > innerWidth + 1 || r.top < -1 || r.bottom > innerHeight + 1).map(([id]) => id);
+  const stray = [];
+  for (const id of ["toolbar", "tools", "timeline"]) { const t = document.getElementById(id).getBoundingClientRect();
+    for (const b of document.querySelectorAll("#" + id + " > .btn, #" + id + " > select, #" + id + " > input")) { if (getComputedStyle(b).display === "none") continue; const r = b.getBoundingClientRect();
+      if (r.width < 1 || r.left < t.left - 0.5 || r.right > t.right + 0.5 || r.top < t.top - 0.5 || r.bottom > t.bottom + 0.5 || r.right > innerWidth) stray.push(b.id || b.tagName); } }
+  return { sideways: document.documentElement.scrollWidth > innerWidth, overlaps, offscreen, stray, shown: rects.map(([id]) => id).join(" ") };
+})()`);
+};
+for (const [name, w, h, dpr, touch] of SIZES) {
+  await touchOn(touch);
+  if (!(await openSim("web/planar.html", { width: w, height: h, mobile: touch, scale: dpr }))) continue;
+  let l = await planarLayout();
+  check(`planar, ${name}: no sideways scrolling, no overlapping or cut-off panel, every control fits`, fits(l) && l.stray.length === 0, JSON.stringify(l));
+  await shot(`planar-${name}`);
+  if (w > 760 && h > 520) {
+    await js("silbot.select(3)");
+    l = await planarLayout();
+    check(`planar, ${name}: the inspector fits beside the other panels`, fits(l) && l.shown.includes("inspector"), JSON.stringify(l));
+    await shot(`planar-${name}-inspector`);
+  }
+}
+
 // Flowchart page.
 for (const [name, w, h, dpr, touch] of SIZES) {
   await touchOn(touch);

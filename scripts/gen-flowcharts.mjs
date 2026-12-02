@@ -26,6 +26,8 @@ const AGENT = "crates/silbot-core/src/agent.rs";
 const ENGINE = "crates/silbot-wasm/src/app.rs";
 const APP = "web/app.js";
 const OVERLAY = "web/overlay.js";
+const PSIM = "crates/silbot-core/src/planar/sim.rs";
+const PRULES = "crates/silbot-core/src/planar/rules.rs";
 
 // ------------------------------------------------------------- helpers ----
 
@@ -193,6 +195,7 @@ const CHARTS = [
       "Every cell is visited at most once per injection (a generation stamp on the lattice), so a ring of particles cannot push itself forever.",
       "A particle found with no move left solidifies on the spot. This is how the fill grows from the bottom of the cavity.",
       "The page draws the chain of the selected particle as a dashed line through the particles it pushes.",
+      "With the push order set to outward (push_order: outward, adapted from sohilthakur11/SILBOT-xx), the chain is planned first and only the pushed particle expands; each particle ahead starts once the one behind it is fully expanded toward it, and contractions run back from the free end.",
     ],
     lanes: ["rows", [["At the funnel", 0, 2], ["One link of the chain", 3, 8], ["Result", 9, 9]]],
     nodes: [
@@ -428,6 +431,71 @@ const CHARTS = [
       edge("start", "mount"), edge("mount", "pal"), edge("mount", "apply"), edge("apply", "frame"), edge("frame", "tick"),
       edge("tick", "turns"), edge("turns", "beat", "yes"), edge("turns", "upd", "no"), edge("beat", "draw", null, "elbow"),
       edge("upd", "draw"), edge("draw", "over"), edge("over", "sync"), edge("sync", "frame", "next frame", ["around", -0.72]),
+    ],
+  },
+  {
+    id: "planar",
+    title: "The planar model",
+    short: "One scheduler event of LESC or CHLE (web/planar.html)",
+    blurb:
+      "The paper model of D'Angelo et al. (AAMAS 2020) on the triangular lattice, a separate mode from the 3D " +
+      "demo (adapted from sohilthakur11/SILBOT-xx). A fair adversary activates every particle once per pass, in " +
+      "a seeded random order. A particle looks at the 19 nodes within two hops, in its own frame, and its " +
+      "algorithm's rules decide one expansion or contraction. Asynchronously the Act comes at a later turn, " +
+      "on what may by then be a stale view.",
+    notes: [
+      "Exterior awareness is given by the simulator: a flood fill from outside the configuration labels every empty node a hole node (in) or exterior (out). A particle reads only the labels inside its view.",
+      "A round ends when every particle has had its turn: a Look that decides nothing, or an Act. The page reports each round in words.",
+      "The connectivity check is Theorem 5.1's invariant, tested after every move; a break is counted, not prevented. docs/chle.md lists the runs that break it.",
+      "Every run is reproducible from its seed: the command-line tool (silbot run SPEC) and this page give the same final status (scripts/check-wasm-parity.mjs).",
+    ],
+    lanes: ["rows", [["Scheduler", 0, 3], ["Look", 4, 7], ["Act", 8, 10]]],
+    nodes: [
+      node("event", "One scheduler event", 1, 0, "entry", [PSIM, "step"], "step()",
+        "Each call is one Look or one Act of one particle; the replay bar counts these events."),
+      node("pass", "Has every particle had a turn?", 1, 1, "decision", null, "end of the pass",
+        "A pass is one fair activation of every particle, in a shuffled order."),
+      node("quiet", "Would no particle act?", 2, 1, "decision", [PSIM, "is_quiescent"], "is_quiescent()",
+        "No action is pending and no rule fires for anyone: nothing will ever change again. The round limit is checked here too."),
+      node("end", "The run ends", 3, 1, "end", null, "then checked against Theorem 5.1",
+        "The verdict: are the holes compacted, and do the contracted particles form a team of one to three mutually adjacent leaders?"),
+      node("order", "A fresh fair order", 2, 2, "step", null, "rng.shuffle(order)",
+        "The seeded generator (SplitMix64) shuffles the particles for the next pass."),
+      node("pick", "The next particle in the order", 1, 3, "step", null, "order[order_pos]",
+        "The adversary's choice: which particle is activated now."),
+      node("pending", "Holding a committed action?", 1, 4, "decision", null, "asynchronous only",
+        "Asynchronously a Look and its Act are two events; the particle carries the decision between them."),
+      node("delay", "Does the adversary delay it?", 2, 4, "decision", null, "Act delay k",
+        "With an act delay k, each Act is deferred with probability k/(k+1), so views get staler."),
+      node("later", "Keep it for a later turn", 3, 4, "out", null, null,
+        "The particle stays committed; another particle may move meanwhile."),
+      node("look", "Look: its 2-hop view", 1, 5, "step", [PSIM, "view_of"], "19 nodes, in its own frame",
+        "Each node as contracted, expanded, hole node or exterior, rotated and mirrored into the particle's own frame."),
+      node("rule", "Apply LESC or CHLE", 1, 6, "step", [PRULES, "analyse"], "analyse(view, algo, contract)",
+        "An expanded particle contracts if its target is empty; a contracted one follows Algorithm 1 (LESC) or 2 (CHLE)."),
+      node("fires", "Does a rule fire?", 1, 7, "decision", null, null,
+        "The inspector on the page shows the rule that fired, or why none did."),
+      node("idle", "Done for this round", 0, 7, "out", [PSIM, "mark_done"], "mark_done(i)",
+        "Nothing to do now. Once every particle is done, the round closes and is recorded."),
+      node("seq", "Sequential scheduler?", 1, 8, "decision", null, "Look + Act atomic",
+        "Sequentially the particle acts at once, on the view it just took."),
+      node("commit", "Commit; act at its next turn", 0, 8, "out", null, "pending = action",
+        "Asynchronously the decision waits for the particle's next activation."),
+      node("act", "Act on the configuration as it is now", 2, 8, "step", [PSIM, "act"], "act(i, pending)",
+        "An expansion is blocked if the edge is already taken from the other side; a contraction if its target is now occupied. Either way the particle stays as it was."),
+      node("check", "Still connected?", 2, 9, "step", [PSIM, "check_invariants"], "check_invariants()",
+        "Theorem 5.1: occupied and semi-occupied nodes stay connected. A break is counted, with the first event that caused it."),
+      node("done", "Done for this round", 2, 10, "end", [PSIM, "mark_done"], "mark_done(i)",
+        "The particle has had its turn; when all have, the round is recorded with its moves in words."),
+    ],
+    edges: [
+      edge("event", "pass"), edge("pass", "quiet", "yes"), edge("pass", "pick", "no"),
+      edge("quiet", "end", "yes"), edge("quiet", "order", "no"), edge("order", "pick"),
+      edge("pick", "pending"), edge("pending", "delay", "yes"), edge("pending", "look", "no"),
+      edge("delay", "later", "yes"), edge("delay", "act", "no"),
+      edge("look", "rule"), edge("rule", "fires"), edge("fires", "idle", "no"), edge("fires", "seq", "yes"),
+      edge("seq", "act", "yes"), edge("seq", "commit", "no"),
+      edge("act", "check"), edge("check", "done"),
     ],
   },
 ];

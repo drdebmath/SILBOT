@@ -267,6 +267,23 @@ export function run_headless_json(config_json) {
     }
 }
 
+/**
+ * Presets as JSON: [{"name":..,"description":..}, ...]
+ * @returns {string}
+ */
+export function planar_presets() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.planar_presets();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
 function passArrayF32ToWasm0(arg, malloc) {
     const ptr = malloc(arg.length * 4, 4) >>> 0;
     getFloat32ArrayMemory0().set(arg, ptr / 4);
@@ -287,8 +304,263 @@ function getArrayU32FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getUint32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
 }
+
+let cachedInt32ArrayMemory0 = null;
+
+function getInt32ArrayMemory0() {
+    if (cachedInt32ArrayMemory0 === null || cachedInt32ArrayMemory0.byteLength === 0) {
+        cachedInt32ArrayMemory0 = new Int32Array(wasm.memory.buffer);
+    }
+    return cachedInt32ArrayMemory0;
+}
+
+function getArrayI32FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getInt32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
+}
 function __wbg_adapter_26(arg0, arg1, arg2) {
     wasm.closure8_externref_shim(arg0, arg1, arg2);
+}
+
+const PlanarEngineFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_planarengine_free(ptr >>> 0, 1));
+
+export class PlanarEngine {
+
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        PlanarEngineFinalization.unregister(this);
+        return ptr;
+    }
+
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_planarengine_free(ptr, 0);
+    }
+    /**
+     * @returns {Int32Array}
+     */
+    hole_nodes() {
+        const ret = wasm.planarengine_hole_nodes(this.__wbg_ptr);
+        var v1 = getArrayI32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @returns {Int32Array}
+     */
+    semi_nodes() {
+        const ret = wasm.planarengine_semi_nodes(this.__wbg_ptr);
+        var v1 = getArrayI32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Stop limits: `max_rounds` (0 = automatic, 4 n^2 + 100) and `max_steps` (0 = none),
+     * as `--max-rounds` / `--max-steps`. Restarts the run.
+     * @param {number} max_rounds
+     * @param {number} max_steps
+     */
+    set_limits(max_rounds, max_steps) {
+        wasm.planarengine_set_limits(this.__wbg_ptr, max_rounds, max_steps);
+    }
+    /**
+     * Current particle nodes as ASCII art (paste back in as a configuration).
+     * @returns {string}
+     */
+    initial_art() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.planarengine_initial_art(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {boolean}
+     */
+    is_finished() {
+        const ret = wasm.planarengine_is_finished(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @param {number} q
+     * @param {number} r
+     * @returns {number}
+     */
+    particle_at(q, r) {
+        const ret = wasm.planarengine_particle_at(this.__wbg_ptr, q, r);
+        return ret;
+    }
+    /**
+     * @returns {string}
+     */
+    status_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.planarengine_status_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Everything particle `i` senses and decides, for the inspector.
+     * @param {number} i
+     * @returns {string}
+     */
+    inspect_json(i) {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.planarengine_inspect_json(this.__wbg_ptr, i);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {Int32Array}
+     */
+    initial_nodes() {
+        const ret = wasm.planarengine_initial_nodes(this.__wbg_ptr);
+        var v1 = getArrayI32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @returns {number}
+     */
+    particle_count() {
+        const ret = wasm.planarengine_particle_count(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {string}
+     */
+    last_event_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.planarengine_last_event_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * The most recently ended round: its moves and the configuration when it
+     * ended ("null" before the first round ends).
+     * @returns {string}
+     */
+    last_round_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.planarengine_last_round_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * spec: preset | random:N,H,SEED | ASCII art | "q,r q,r ...".
+     * algo: chle|lesc · sched: async|seq · walls: occupied|contracted ·
+     * contract: any-empty|in-only · delay: async Act deferral (0 = none).
+     * @param {string} spec_text
+     * @param {string} algo
+     * @param {string} sched
+     * @param {number} seed
+     * @param {string} walls
+     * @param {string} contract
+     * @param {number} delay
+     */
+    constructor(spec_text, algo, sched, seed, walls, contract, delay) {
+        const ptr0 = passStringToWasm0(spec_text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(algo, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(sched, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(walls, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ptr4 = passStringToWasm0(contract, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len4 = WASM_VECTOR_LEN;
+        const ret = wasm.planarengine_new(ptr0, len0, ptr1, len1, ptr2, len2, seed, ptr3, len3, ptr4, len4, delay);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0] >>> 0;
+        PlanarEngineFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Replay: rebuild from the start and advance to event index `target`.
+     * Runs are deterministic from the seed, so this reproduces the same history.
+     * @param {number} target
+     */
+    seek(target) {
+        wasm.planarengine_seek(this.__wbg_ptr, target);
+    }
+    /**
+     * One scheduler event (a Look or an Act). False once finished.
+     * @returns {boolean}
+     */
+    step() {
+        const ret = wasm.planarengine_step(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    reset() {
+        wasm.planarengine_reset(this.__wbg_ptr);
+    }
+    /**
+     * @returns {number}
+     */
+    events() {
+        const ret = wasm.planarengine_events(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    rounds() {
+        const ret = wasm.planarengine_rounds(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Per particle: [q, r, expDir|-1, pendingKind (0 none, 1 expand, 2 contract), pendingDir|-1].
+     * @returns {Int32Array}
+     */
+    snapshot() {
+        const ret = wasm.planarengine_snapshot(this.__wbg_ptr);
+        var v1 = getArrayI32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Up to `n` events; returns how many happened.
+     * @param {number} n
+     * @returns {number}
+     */
+    step_many(n) {
+        const ret = wasm.planarengine_step_many(this.__wbg_ptr, n);
+        return ret >>> 0;
+    }
 }
 
 const SilbotAppFinalization = (typeof FinalizationRegistry === 'undefined')
@@ -1131,7 +1403,7 @@ function __wbg_get_imports() {
         const ret = makeMutClosure(arg0, arg1, 9, __wbg_adapter_26);
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper158 = function(arg0, arg1, arg2) {
+    imports.wbg.__wbindgen_closure_wrapper162 = function(arg0, arg1, arg2) {
         const ret = makeMutClosure(arg0, arg1, 9, __wbg_adapter_26);
         return ret;
     };
@@ -1190,6 +1462,7 @@ function __wbg_finalize_init(instance, module) {
     __wbg_init.__wbindgen_wasm_module = module;
     cachedDataViewMemory0 = null;
     cachedFloat32ArrayMemory0 = null;
+    cachedInt32ArrayMemory0 = null;
     cachedUint32ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;
 
