@@ -20,6 +20,12 @@ Tracked as MCP `sim_tasks` (`simulator="silbot"`):
 5. **`memory:oblivious,constant` & `algorithm:randomized`:** Strict oblivious vs constant-bit finite-state particle memory + deterministic vs per-activation randomized rule engine.
 6. **`shape:holes,simply-connected` & `connectivity:connected,may-disconnect`:** General 2D/3D target shapes with hole detection, connected-component tracking, and connectivity-preservation move guards (including amoebot head/tail expansion).
 
+## Planar paper model and push order (adapted from the fork sohilthakur11/SILBOT-xx)
+**Status (2 Dec 2026): adapted on branch `adapt-fork-chle`** from the fork's commits `dcc1d13` and `113bd3a` (merge base `11e5c06`), not merged into `main`.
+- **Planar model (O3: CHLE in the paper's model):** `crates/silbot-core/src/planar/` (lattice, 2-hop view, exterior oracle, LESC and CHLE rules, asynchronous scheduler, Theorem 5.1 checks), all 31 of the fork's tests; CLI `silbot presets | show | run SPEC | sweep` and a `{"planar": …}` JSON request for `silbot run`; `PlanarEngine` in `crates/silbot-wasm`; page `web/planar.html` on the kit; chart 8 of `web/docs.html`. Results and the three deviations from Theorem 5.1 are in `docs/chle.md` and reproduce exactly.
+- **3D push order:** `push_order: "outward"` (default `"simultaneous"`, the recorded behaviour) and per-round reporting in the HUD.
+- **Open:** compare with the IEEE Access extended version of the paper; model exterior awareness locally instead of the global flood fill; an exhaustive (not random) adversary for small shapes; decide with the professor the open points of `docs/chle.md` section 4.
+
 ## Visual Plan (Fable Tasks S1–S8, aligned to LCMmodel)
 **Status (2 Dec 2026): S1–S8 implemented (hub `sim_tasks` S#58–S#62).** The page is built on the vendored kit; the checks are `scripts/{kit,tokens,ui,responsive,embed,docs}-check.mjs` and `scripts/gen-flowcharts.mjs --check`. Not drawn, because the core does not expose them: the individual contenders of a conflict, a clickable hole cycle, a preview of the bond a move would break, pin dots on a particle's faces. An expanded particle is still the stretch pose, not a capsule.
 
