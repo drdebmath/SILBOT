@@ -10,6 +10,7 @@ pub const INVALID_CELL: u32 = u32::MAX;
 
 const FLAG_CAVITY: u8 = 1 << 0;
 const FLAG_WALL: u8 = 1 << 1;
+const FLAG_HOLE_BOUNDARY: u8 = 1 << 2;
 
 /// Dense bounding-box indexed 3D lattice state.
 #[derive(Clone, Debug)]
@@ -218,6 +219,20 @@ impl CellGrid {
     pub fn set_wall(&mut self, x: i32, y: i32, z: i32) {
         if let Some(i) = self.cell_index(x, y, z) {
             self.flags[i] |= FLAG_WALL;
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn is_hole_boundary(&self, x: i32, y: i32, z: i32) -> bool {
+        self.cell_index(x, y, z)
+            .is_some_and(|i| (self.flags[i] & FLAG_HOLE_BOUNDARY) != 0)
+    }
+
+    #[inline]
+    pub fn set_hole_boundary(&mut self, x: i32, y: i32, z: i32) {
+        if let Some(i) = self.cell_index(x, y, z) {
+            self.flags[i] |= FLAG_HOLE_BOUNDARY;
         }
     }
 

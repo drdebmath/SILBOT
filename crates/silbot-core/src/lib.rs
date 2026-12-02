@@ -4,6 +4,7 @@
 //! Native and WebAssembly builds produce bit-identical runs for the same seed and config.
 
 pub mod agent;
+pub mod comm;
 pub mod config;
 pub mod frame;
 pub mod grid;
@@ -13,10 +14,18 @@ pub mod sim;
 pub mod structure;
 
 pub use agent::{Agent, AgentPose, AgentState};
-pub use config::{BlockConfig, GridPos, Preset, SimConfig};
+pub use comm::{CircuitSummary, LocalNeighborView, PinConfigPolicy};
+pub use config::{
+    AlgorithmMode, BlockConfig, CommunicationModel, ConnectivityPolicy, GridPos, MemoryModel,
+    OrientationModel, Preset, SchedulerMode, ShapePreset, SimConfig,
+};
 pub use frame::{
     pack_cavity_markers, pack_solidified_instances, pack_structure_instances,
     pack_structure_layers, AgentFrameBuffer, SPHERE_INSTANCE_FLOATS,
 };
-pub use sim::{AgentInspection, Simulator};
+pub use lattice::{
+    analyze_shape_holes, build_shape_cavity, hcp_neighbors, hcp_opposite_port, hcp_port_between,
+    LocalFrame, ShapeAnalysis, HCP_NEIGHBOR_COUNT,
+};
+pub use sim::{AgentInspection, SimTelemetry, Simulator};
 pub use structure::{SolidNode, SolidRole};

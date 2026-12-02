@@ -1,7 +1,7 @@
 //! Active programmable-matter agent state machine and visual pose calculation.
 
-use crate::config::{CHANNEL_COLORS, GridPos};
-use crate::lattice::{ease_in_out_cubic, grid_to_world, Vec3};
+use crate::config::{GridPos, CHANNEL_COLORS};
+use crate::lattice::{ease_in_out_cubic, grid_to_world, LocalFrame, Vec3, HCP_NEIGHBOR_COUNT};
 
 /// Lifecycle phase of an agent moving on the HCP lattice.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,6 +59,18 @@ pub struct Agent {
     pub pref_dir_x: i32,
     pub last_pos: Option<GridPos>,
     pub color_idx: u8,
+    /// Per-particle local HCP coordinate frame (S#27).
+    pub frame: LocalFrame,
+    /// Bounded constant-bit persistent memory state (S#30, masked to `MemoryModel::state_mask`).
+    pub mem_state: u16,
+    /// Incoming 1-byte messages across the 12 local HCP ports (S#29).
+    pub inbox: [u8; HCP_NEIGHBOR_COUNT],
+    /// Outgoing 1-byte messages across the 12 local HCP ports (S#29).
+    pub outbox: [u8; HCP_NEIGHBOR_COUNT],
+    /// Partition-set bitmask of beeps queued to fire on the next circuit round (S#29).
+    pub pending_beeps: u32,
+    /// Partition-set bitmask of beeps received on the most recent circuit round (S#29).
+    pub received_beeps: u32,
 }
 
 impl Agent {
@@ -88,7 +100,25 @@ impl Agent {
             pref_dir_x,
             last_pos: None,
             color_idx,
+            frame: LocalFrame::identity(),
+            mem_state: 0,
+            inbox: [0; HCP_NEIGHBOR_COUNT],
+            outbox: [0; HCP_NEIGHBOR_COUNT],
+            pending_beeps: 0,
+            received_beeps: 0,
         }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn pos(&self) -> GridPos {
+        GridPos::new(self.x, self.y, self.z)
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn target_pos(&self) -> GridPos {
+        GridPos::new(self.target_x, self.target_y, self.target_z)
     }
 
     #[inline]

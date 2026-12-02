@@ -1,11 +1,32 @@
-//! Chain-push programmable matter simulator engine.
+//! Chain-push and discrete programmable matter simulator engine.
+//!
+//! Supports the original continuous-time SILBOT push-chain dynamics (100% bit-for-bit
+//! parity when default `SimConfig` assumptions are used) as well as Mobility Matters
+//! programmable-matter axes (S#26–S#31):
+//! - S#26: Trapped/stranded agent detection, funnel removal, gradual force-solidification, completion.
+//! - S#27: Per-particle local HCP orientation frames (`Full`, `Direction`, `Chirality`, `None`).
+//! - S#28: Discrete activation schedulers (`Sequential`, `Synchronous`, `WeakAsync`, `StrongAsync`).
+//! - S#29: Explicit 12-neighbour local messaging and reconfigurable amoebot pin circuits.
+//! - S#30: Strict oblivious and bounded constant-bit memory + deterministic/randomized algorithms.
+//! - S#31: Target shapes with cavities/holes + connectivity preservation & component tracking.
 
 use crate::agent::{Agent, AgentState};
-use crate::config::{BlockConfig, GridPos, SimConfig, CHANNEL_COLORS};
+use crate::comm::{
+    exchange_local_messages, propagate_circuits, sense_agent_neighbors, CircuitSummary,
+    LocalNeighborView,
+};
+use crate::config::{
+    AlgorithmMode, BlockConfig, CommunicationModel, ConnectivityPolicy, GridPos, MemoryModel,
+    OrientationModel, PinConfigPolicy, SchedulerMode, ShapePreset, SimConfig, CHANNEL_COLORS,
+};
 use crate::grid::{CellGrid, NO_AGENT};
-use crate::lattice::{build_default_cavity, grid_to_world};
+use crate::lattice::{
+    analyze_shape_holes, build_shape_cavity, grid_to_world, hcp_neighbors, hcp_port_between,
+    LocalFrame, ShapeAnalysis, HCP_NEIGHBOR_COUNT,
+};
 use crate::rng::Rng;
-use crate::structure::{build_solid_nodes, SolidNode};
+use crate::structure::{build_solid_nodes_for_shape, SolidNode};
+use std::collections::{BTreeMap, VecDeque};
 
 /// Diagnostic snapshot of a single agent for the interactive 3D inspector.
 #[derive(Clone, Copy, Debug)]
@@ -20,6 +41,47 @@ pub struct AgentInspection {
     pub last_pos: Option<GridPos>,
     pub can_move_further: bool,
     pub color_hex: u32,
+    pub frame: LocalFrame,
+    pub mem_state: u16,
+    pub received_beeps: u32,
+}
+
+/// Aggregated Mobility Matters assumption telemetry (S#26–S#31).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SimTelemetry {
+    // S#26: PR #2 mechanics
+    pub trapped_solidified_count: usize,
+    pub solidify_queue_len: usize,
+    pub simulation_complete: bool,
+    // S#27: Orientation
+    pub orientation: OrientationModel,
+    // S#28: Scheduler
+    pub scheduler: SchedulerMode,
+    pub scheduler_rounds: u64,
+    pub scheduler_activations: u64,
+    pub conflict_aborts: u64,
+    // S#29: Communication
+    pub communication: CommunicationModel,
+    pub local_messages_delivered: u64,
+    pub circuit_count: usize,
+    pub circuit_beeps_sent: u64,
+    pub circuit_beeps_received: u64,
+    // S#30: Memory & Algorithm
+    pub memory: MemoryModel,
+    pub algorithm: AlgorithmMode,
+    pub random_decisions: u64,
+    // S#31: Shape & Connectivity
+    pub shape: ShapePreset,
+    pub hole_count: usize,
+    pub hole_cell_count: usize,
+    pub hole_boundary_count: usize,
+    pub is_simply_connected: bool,
+    pub connectivity: ConnectivityPolicy,
+    pub component_count: usize,
+    pub max_component_count: usize,
+    pub disconnection_events: u64,
+    pub connectivity_rejections: u64,
 }
 
 const DIAG_FALLS: [(i32, i32, i32); 4] = [(0, -1, 1), (0, -1, -1), (1, -1, 0), (-1, -1, 0)];
@@ -38,6 +100,12 @@ struct MoveTarget {
     y: i32,
     z: i32,
     is_falling: bool,
+}
+
+impl MoveTarget {
+    const fn pos(self) -> GridPos {
+        GridPos::new(self.x, self.y, self.z)
+    }
 }
 
 /// Core SILBOT 3D lattice cavity-filling simulator.
@@ -62,6 +130,53 @@ pub struct Simulator {
     move_multiplier: f64,
     solidified_count: usize,
     logs: Vec<String>,
+
+    // --- S#26: PR #2 mechanics ---
+    detect_trapped: bool,
+    trapped_scan_interval: f64,
+    trapped_scan_timer: f64,
+    trapped_solidified_count: usize,
+    solidify_queue: VecDeque<u32>,
+    solidify_queue_interval: f64,
+    solidify_queue_timer: f64,
+    is_force_solidifying: bool,
+    force_solidify_triggered: bool,
+    auto_complete: bool,
+    simulation_complete: bool,
+
+    // --- S#27: Orientation ---
+    orientation: OrientationModel,
+
+    // --- S#28: Scheduler ---
+    scheduler: SchedulerMode,
+    scheduler_cursor: usize,
+    scheduler_rounds: u64,
+    scheduler_activations: u64,
+    conflict_aborts: u64,
+    fair_epoch_done: Vec<bool>,
+
+    // --- S#29: Communication ---
+    communication: CommunicationModel,
+    circuit_pins_per_edge: u8,
+    pin_policy: PinConfigPolicy,
+    local_messages_delivered: u64,
+    circuit_beeps_sent: u64,
+    circuit_beeps_received: u64,
+    last_circuits: Vec<CircuitSummary>,
+
+    // --- S#30: Memory & Algorithm ---
+    memory: MemoryModel,
+    algorithm: AlgorithmMode,
+    random_decisions: u64,
+
+    // --- S#31: Shape & Connectivity ---
+    shape: ShapePreset,
+    shape_analysis: ShapeAnalysis,
+    connectivity: ConnectivityPolicy,
+    component_count: usize,
+    max_component_count: usize,
+    disconnection_events: u64,
+    connectivity_rejections: u64,
 }
 
 impl Simulator {
@@ -81,13 +196,17 @@ impl Simulator {
                 (list, entry)
             }
             _ => {
-                let (cavity, entries) = build_default_cavity(config.block);
+                let (cavity, entries) = build_shape_cavity(config.block, config.shape);
                 (cavity, entries.len())
             }
         };
 
-        let grid = CellGrid::new(config.block, &cavity_cells);
+        let mut grid = CellGrid::new(config.block, &cavity_cells);
         let initial_cavity_cells = grid.cavity_count();
+        let shape_analysis = analyze_shape_holes(&cavity_cells);
+        for &pos in &shape_analysis.hole_boundary_cells {
+            grid.set_hole_boundary(pos.x, pos.y, pos.z);
+        }
 
         Self {
             block: config.block,
@@ -109,13 +228,64 @@ impl Simulator {
             move_multiplier: config.move_multiplier.max(0.1),
             solidified_count: 0,
             logs: Vec::new(),
+
+            detect_trapped: config.detect_trapped,
+            trapped_scan_interval: config.trapped_scan_interval.max(0.01),
+            trapped_scan_timer: 0.0,
+            trapped_solidified_count: 0,
+            solidify_queue: VecDeque::new(),
+            solidify_queue_interval: config.solidify_queue_interval.max(0.0),
+            solidify_queue_timer: 0.0,
+            is_force_solidifying: false,
+            force_solidify_triggered: false,
+            auto_complete: config.auto_complete,
+            simulation_complete: false,
+
+            orientation: config.orientation,
+
+            scheduler: config.scheduler,
+            scheduler_cursor: 0,
+            scheduler_rounds: 0,
+            scheduler_activations: 0,
+            conflict_aborts: 0,
+            fair_epoch_done: Vec::with_capacity(256),
+
+            communication: config.communication,
+            circuit_pins_per_edge: config.circuit_pins_per_edge.clamp(1, 4),
+            pin_policy: config.pin_policy,
+            local_messages_delivered: 0,
+            circuit_beeps_sent: 0,
+            circuit_beeps_received: 0,
+            last_circuits: Vec::new(),
+
+            memory: config.memory,
+            algorithm: config.algorithm,
+            random_decisions: 0,
+
+            shape: config.shape,
+            shape_analysis,
+            connectivity: config.connectivity,
+            component_count: 0,
+            max_component_count: 0,
+            disconnection_events: 0,
+            connectivity_rejections: 0,
         }
+    }
+
+    /// Returns `true` when movement uses the exact legacy parity fast path.
+    #[inline]
+    const fn uses_legacy_move_rules(&self) -> bool {
+        matches!(self.orientation, OrientationModel::Full)
+            && matches!(self.memory, MemoryModel::Standard)
+            && matches!(self.algorithm, AlgorithmMode::Deterministic)
+            && matches!(self.communication, CommunicationModel::Implicit)
+            && matches!(self.connectivity, ConnectivityPolicy::Unchecked)
     }
 
     /// Builds the static solid structure nodes for rendering and raycasting.
     #[must_use]
     pub fn build_structure(&self) -> Vec<SolidNode> {
-        build_solid_nodes(self.block, &self.grid)
+        build_solid_nodes_for_shape(self.block, &self.grid, self.shape)
     }
 
     #[must_use]
@@ -182,6 +352,166 @@ impl Simulator {
     }
 
     #[must_use]
+    pub const fn orientation(&self) -> OrientationModel {
+        self.orientation
+    }
+
+    #[must_use]
+    pub const fn scheduler(&self) -> SchedulerMode {
+        self.scheduler
+    }
+
+    #[must_use]
+    pub const fn communication(&self) -> CommunicationModel {
+        self.communication
+    }
+
+    #[must_use]
+    pub const fn memory(&self) -> MemoryModel {
+        self.memory
+    }
+
+    #[must_use]
+    pub const fn algorithm(&self) -> AlgorithmMode {
+        self.algorithm
+    }
+
+    #[must_use]
+    pub const fn shape(&self) -> ShapePreset {
+        self.shape
+    }
+
+    #[must_use]
+    pub const fn connectivity(&self) -> ConnectivityPolicy {
+        self.connectivity
+    }
+
+    #[must_use]
+    pub const fn is_complete(&self) -> bool {
+        self.simulation_complete
+    }
+
+    #[must_use]
+    pub fn solidify_queue_len(&self) -> usize {
+        self.solidify_queue.len()
+    }
+
+    #[must_use]
+    pub const fn trapped_solidified_count(&self) -> usize {
+        self.trapped_solidified_count
+    }
+
+    #[must_use]
+    pub const fn shape_analysis(&self) -> &ShapeAnalysis {
+        &self.shape_analysis
+    }
+
+    #[must_use]
+    pub const fn hole_count(&self) -> usize {
+        self.shape_analysis.hole_count
+    }
+
+    #[must_use]
+    pub fn hole_boundary_cells(&self) -> &[GridPos] {
+        &self.shape_analysis.hole_boundary_cells
+    }
+
+    #[must_use]
+    pub fn is_hole_boundary(&self, pos: GridPos) -> bool {
+        self.grid.is_hole_boundary(pos.x, pos.y, pos.z)
+    }
+
+    #[must_use]
+    pub const fn local_messages_delivered(&self) -> u64 {
+        self.local_messages_delivered
+    }
+
+    #[must_use]
+    pub const fn circuit_beeps_sent(&self) -> u64 {
+        self.circuit_beeps_sent
+    }
+
+    #[must_use]
+    pub const fn circuit_beeps_received(&self) -> u64 {
+        self.circuit_beeps_received
+    }
+
+    #[must_use]
+    pub fn last_circuits(&self) -> &[CircuitSummary] {
+        &self.last_circuits
+    }
+
+    #[must_use]
+    pub const fn scheduler_rounds(&self) -> u64 {
+        self.scheduler_rounds
+    }
+
+    #[must_use]
+    pub const fn scheduler_activations(&self) -> u64 {
+        self.scheduler_activations
+    }
+
+    #[must_use]
+    pub const fn conflict_aborts(&self) -> u64 {
+        self.conflict_aborts
+    }
+
+    #[must_use]
+    pub const fn random_decisions(&self) -> u64 {
+        self.random_decisions
+    }
+
+    #[must_use]
+    pub const fn connectivity_rejections(&self) -> u64 {
+        self.connectivity_rejections
+    }
+
+    #[must_use]
+    pub const fn disconnection_events(&self) -> u64 {
+        self.disconnection_events
+    }
+
+    #[must_use]
+    pub const fn max_component_count(&self) -> usize {
+        self.max_component_count
+    }
+
+    /// Returns a complete telemetry snapshot covering S#26–S#31.
+    #[must_use]
+    pub fn telemetry(&self) -> SimTelemetry {
+        let component_count = self.count_particle_components();
+        let max_component_count = self.max_component_count.max(component_count);
+        SimTelemetry {
+            trapped_solidified_count: self.trapped_solidified_count,
+            solidify_queue_len: self.solidify_queue.len(),
+            simulation_complete: self.simulation_complete,
+            orientation: self.orientation,
+            scheduler: self.scheduler,
+            scheduler_rounds: self.scheduler_rounds,
+            scheduler_activations: self.scheduler_activations,
+            conflict_aborts: self.conflict_aborts,
+            communication: self.communication,
+            local_messages_delivered: self.local_messages_delivered,
+            circuit_count: self.last_circuits.len(),
+            circuit_beeps_sent: self.circuit_beeps_sent,
+            circuit_beeps_received: self.circuit_beeps_received,
+            memory: self.memory,
+            algorithm: self.algorithm,
+            random_decisions: self.random_decisions,
+            shape: self.shape,
+            hole_count: self.shape_analysis.hole_count,
+            hole_cell_count: self.shape_analysis.hole_cells.len(),
+            hole_boundary_count: self.shape_analysis.hole_boundary_cells.len(),
+            is_simply_connected: self.shape_analysis.is_simply_connected,
+            connectivity: self.connectivity,
+            component_count,
+            max_component_count,
+            disconnection_events: self.disconnection_events,
+            connectivity_rejections: self.connectivity_rejections,
+        }
+    }
+
+    #[must_use]
     pub fn funnels(&self) -> &[GridPos] {
         &self.funnels
     }
@@ -208,6 +538,12 @@ impl Simulator {
             .map(|&id| (id, &self.agents[id as usize]))
     }
 
+    /// Returns a reference to an agent by ID (active or solidified).
+    #[must_use]
+    pub fn agent(&self, agent_id: u32) -> Option<&Agent> {
+        self.agents.get(agent_id as usize)
+    }
+
     /// Returns detailed diagnostic state for an agent ID.
     #[must_use]
     pub fn inspect_agent(&self, agent_id: u32) -> Option<AgentInspection> {
@@ -221,18 +557,92 @@ impl Simulator {
             pref_dir_x: a.pref_dir_x,
             pref_dir_z: a.pref_dir_z,
             last_pos: a.last_pos,
-            can_move_further: self.can_move_further(a),
+            can_move_further: self.can_move_further_for_agent(a),
             color_hex: a.color_hex(),
+            frame: a.frame,
+            mem_state: a.mem_state,
+            received_beeps: a.received_beeps,
         })
     }
 
+    /// Senses the 12 HCP neighbours of `agent_id` ordered in that agent's local frame (S#27, S#29).
+    #[must_use]
+    pub fn sense_agent_neighbors(
+        &self,
+        agent_id: u32,
+    ) -> Option<[LocalNeighborView; HCP_NEIGHBOR_COUNT]> {
+        let agent = self.agents.get(agent_id as usize)?;
+        Some(sense_agent_neighbors(&self.grid, agent))
+    }
+
+    /// Stages a 1-byte outgoing message on `local_port` (`0..12`) of `agent_id` (S#29).
+    pub fn set_agent_outbox(&mut self, agent_id: u32, local_port: usize, msg: u8) -> bool {
+        if local_port >= HCP_NEIGHBOR_COUNT {
+            return false;
+        }
+        let Some(agent) = self.agents.get_mut(agent_id as usize) else {
+            return false;
+        };
+        agent.outbox[local_port] = msg;
+        true
+    }
+
+    /// Queues circuit beep partition bits on `agent_id` for the next circuit round (S#29).
+    pub fn set_agent_pending_beeps(&mut self, agent_id: u32, mask: u32) -> bool {
+        let Some(agent) = self.agents.get_mut(agent_id as usize) else {
+            return false;
+        };
+        agent.pending_beeps = mask;
+        true
+    }
+
+    /// Writes `value` into `agent_id`'s bounded memory register, masked by `MemoryModel::state_mask` (S#30).
+    pub fn set_agent_mem_state(&mut self, agent_id: u32, value: u16) -> Option<u16> {
+        let mask = self.memory.state_mask();
+        let agent = self.agents.get_mut(agent_id as usize)?;
+        agent.mem_state = value & mask;
+        Some(agent.mem_state)
+    }
+
+    /// Directly places a new particle at `pos` if unblocked (useful for tests & custom scenarios).
+    pub fn spawn_agent_at(&mut self, pos: GridPos) -> Option<u32> {
+        self.grid.ensure_contains(pos.x, pos.y, pos.z);
+        let id = self.create_agent_at(pos.x, pos.y, pos.z)?;
+        if !matches!(self.connectivity, ConnectivityPolicy::Unchecked) {
+            self.refresh_connectivity_telemetry(false);
+        }
+        Some(id)
+    }
+
     /// Collects world positions of all currently unfilled cavity cells.
-    pub fn collect_cavity_world_positions(&self, coords_scratch: &mut Vec<GridPos>, out: &mut Vec<[f32; 3]>) {
+    pub fn collect_cavity_world_positions(
+        &self,
+        coords_scratch: &mut Vec<GridPos>,
+        out: &mut Vec<[f32; 3]>,
+    ) {
         self.grid.collect_cavity_coords(coords_scratch);
         out.clear();
         out.reserve(coords_scratch.len());
         for &c in coords_scratch.iter() {
             out.push(grid_to_world(c.x, c.y, c.z).to_f32());
+        }
+    }
+
+    /// Suggests a valid default funnel position for the current shape (top of cavity for non-default shapes).
+    #[must_use]
+    pub fn default_funnel_pos(&self) -> GridPos {
+        if matches!(self.shape, ShapePreset::DefaultTunnel) {
+            return GridPos::new(self.block.width / 2, self.block.height - 2, 0);
+        }
+        let mut coords = Vec::new();
+        self.grid.collect_cavity_coords(&mut coords);
+        if let Some(best) = coords
+            .into_iter()
+            .max_by_key(|p| (p.y, -p.z, -(p.x - self.block.width / 2).abs()))
+        {
+            best
+        } else {
+            GridPos::new(self.block.width / 2, self.block.height - 2, 0)
         }
     }
 
@@ -261,6 +671,19 @@ impl Simulator {
             self.is_auto_filling = false;
             self.logs.push("All funnels cleared.".to_owned());
         }
+    }
+
+    /// Dynamic funnel removal (S#26, ported from PR #2 `removeFunnels`).
+    /// Removes all placed funnels, halts auto-fill, and returns the number of funnels removed.
+    pub fn remove_funnels(&mut self) -> usize {
+        let count = self.funnels.len();
+        if count > 0 {
+            self.funnels.clear();
+            self.funnel_world.clear();
+            self.is_auto_filling = false;
+            self.logs.push(format!("Removed {count} funnel(s)."));
+        }
+        count
     }
 
     /// Drains newly emitted simulator log messages (funnel placement, solidification milestones).
@@ -294,6 +717,449 @@ impl Simulator {
         self.is_auto_filling = enabled;
     }
 
+    // -------------------------------------------------------------------------
+    // S#26: Trapped/stranded detection, gradual force-solidify, completion
+    // -------------------------------------------------------------------------
+
+    /// Returns `true` if `agent_id` is currently idle and trapped (no unblocked candidate move
+    /// and no reachable moving agent in its push-closure). Ported from PR #2 `checkTrapped`.
+    #[must_use]
+    pub fn check_trapped(&self, agent_id: u32) -> bool {
+        let Some(root) = self.agents.get(agent_id as usize) else {
+            return false;
+        };
+        if !root.is_idle() {
+            return false;
+        }
+
+        let mut visited = vec![false; self.agents.len()];
+        let mut queue = VecDeque::new();
+        visited[agent_id as usize] = true;
+        queue.push_back(agent_id);
+
+        while let Some(curr_id) = queue.pop_front() {
+            let a = &self.agents[curr_id as usize];
+            let candidates = self.candidate_positions_for_trapped(a);
+            for pos in candidates {
+                if self.grid.is_wall(pos.x, pos.y, pos.z) {
+                    continue;
+                }
+                let occ = self.grid.occupant(pos.x, pos.y, pos.z);
+                if occ == NO_AGENT {
+                    // Found an open reachable cell -> not trapped!
+                    return false;
+                }
+                if occ == curr_id {
+                    continue;
+                }
+                let Some(nbr) = self.agents.get(occ as usize) else {
+                    continue;
+                };
+                if !nbr.is_idle() {
+                    // Neighbor is actively moving (Expanding/Contracting) -> not permanently trapped.
+                    if nbr.state != AgentState::Solidified {
+                        return false;
+                    }
+                    continue;
+                }
+                if !visited[occ as usize] {
+                    visited[occ as usize] = true;
+                    queue.push_back(occ);
+                }
+            }
+        }
+        true
+    }
+
+    /// Scans active particles for a stranded/trapped idle particle and solidifies at most one
+    /// (deepest lowest-`y` cavity particle first for determinism). Ported from PR #2 `scanForStrandedAgent`.
+    pub fn scan_for_stranded_agent(&mut self) -> Option<u32> {
+        let mut best: Option<(bool, i32, u32)> = None;
+        for &id in &self.active_ids {
+            let a = &self.agents[id as usize];
+            if !a.is_idle() {
+                continue;
+            }
+            if !self.check_trapped(id) {
+                continue;
+            }
+            let in_cavity = self.grid.is_cavity(a.x, a.y, a.z);
+            let candidate = (!in_cavity, a.y, id);
+            if best.is_none_or(|b| candidate < b) {
+                best = Some(candidate);
+            }
+        }
+
+        let (_, _, stranded_id) = best?;
+        let pos = self.agents[stranded_id as usize].pos();
+        self.make_solid(stranded_id, true);
+        self.trapped_solidified_count += 1;
+        self.logs.push(format!(
+            "Stranded agent #{stranded_id} solidified at Grid({}, {}, {})",
+            pos.x, pos.y, pos.z
+        ));
+        Some(stranded_id)
+    }
+
+    /// Stops auto-fill and queues all remaining active agents bottom-up for gradual solidification
+    /// via `process_solidify_queue`. Ported from PR #2 `forceSolidifyAll`.
+    pub fn force_solidify_all(&mut self) -> usize {
+        self.is_auto_filling = false;
+        self.is_force_solidifying = true;
+        self.force_solidify_triggered = true;
+
+        let mut already_queued = vec![false; self.agents.len()];
+        for &id in &self.solidify_queue {
+            if let Some(slot) = already_queued.get_mut(id as usize) {
+                *slot = true;
+            }
+        }
+
+        let mut to_add: Vec<u32> = self
+            .active_ids
+            .iter()
+            .copied()
+            .filter(|&id| !already_queued.get(id as usize).copied().unwrap_or(false))
+            .collect();
+
+        // Deterministic bottom-up solidification order.
+        to_add.sort_by_key(|&id| {
+            let a = &self.agents[id as usize];
+            (a.y, a.z, a.x, id)
+        });
+
+        let added = to_add.len();
+        for id in to_add {
+            self.solidify_queue.push_back(id);
+        }
+        if added > 0 {
+            self.logs
+                .push(format!("Force solidify queued for {added} active agent(s)."));
+        }
+        added
+    }
+
+    /// Processes queued forced solidifications over `dt` seconds according to
+    /// `solidify_queue_interval`. Ported from PR #2 `processSolidifyQueue`.
+    pub fn process_solidify_queue(&mut self, dt: f64) -> usize {
+        if self.solidify_queue.is_empty() {
+            self.is_force_solidifying = false;
+            return 0;
+        }
+
+        let mut solidified_now = 0usize;
+        if self.solidify_queue_interval <= 0.0 {
+            while let Some(id) = self.solidify_queue.pop_front() {
+                if self.agents[id as usize].state != AgentState::Solidified {
+                    self.make_solid(id, true);
+                    solidified_now += 1;
+                }
+            }
+            self.is_force_solidifying = false;
+            return solidified_now;
+        }
+
+        self.solidify_queue_timer += dt;
+        while self.solidify_queue_timer >= self.solidify_queue_interval {
+            self.solidify_queue_timer -= self.solidify_queue_interval;
+            let mut did_one = false;
+            while let Some(id) = self.solidify_queue.pop_front() {
+                if self.agents[id as usize].state != AgentState::Solidified {
+                    self.make_solid(id, true);
+                    solidified_now += 1;
+                    did_one = true;
+                    break;
+                }
+            }
+            if !did_one {
+                break;
+            }
+        }
+
+        if self.solidify_queue.is_empty() {
+            self.is_force_solidifying = false;
+        }
+        solidified_now
+    }
+
+    /// Checks whether a funnel's spawn/feed mouth is completely blocked (cannot accept a particle).
+    #[must_use]
+    fn is_funnel_blocked(&self, funnel_node: GridPos) -> bool {
+        let spawn_y = funnel_node.y + 1;
+        if self.grid.is_wall(funnel_node.x, spawn_y, funnel_node.z) {
+            return true;
+        }
+        let occ = self.grid.occupant(funnel_node.x, spawn_y, funnel_node.z);
+        if occ == NO_AGENT {
+            return false;
+        }
+        let feed_y = spawn_y + 1;
+        if self.is_node_blocked(funnel_node.x, feed_y, funnel_node.z, NO_AGENT, false) {
+            return true;
+        }
+        self.check_trapped(occ)
+    }
+
+    /// Detects simulation completion (empty cavity or all funnels blocked with all active
+    /// particles trapped), triggering `force_solidify_all` and `remove_funnels` when ready.
+    /// Ported from PR #2 `checkIfSimulationComplete`.
+    pub fn check_simulation_complete(&mut self) -> bool {
+        if self.simulation_complete {
+            return true;
+        }
+
+        let cavity_empty = self.grid.cavity_count() == 0;
+        let all_funnels_blocked = !self.funnels.is_empty()
+            && self.funnels.iter().all(|&f| self.is_funnel_blocked(f));
+        let all_active_trapped = !self.active_ids.is_empty()
+            && self.active_ids.iter().all(|&id| self.check_trapped(id));
+
+        if (cavity_empty || (all_funnels_blocked && all_active_trapped))
+            && !self.active_ids.is_empty()
+            && !self.is_force_solidifying
+        {
+            let _ = self.remove_funnels();
+            let _ = self.force_solidify_all();
+        }
+
+        if self.active_ids.is_empty()
+            && self.solidify_queue.is_empty()
+            && (cavity_empty || self.force_solidify_triggered)
+        {
+            let _ = self.remove_funnels();
+            self.is_force_solidifying = false;
+            self.simulation_complete = true;
+            self.logs.push(format!(
+                "Simulation complete: {} particles solidified.",
+                self.solidified_count
+            ));
+            return true;
+        }
+
+        false
+    }
+
+    // -------------------------------------------------------------------------
+    // S#31: Connectivity analysis & move guard
+    // -------------------------------------------------------------------------
+
+    /// Counts connected components in the active particle HCP contact graph.
+    #[must_use]
+    pub fn count_particle_components(&self) -> usize {
+        self.count_particle_components_override(None)
+    }
+
+    /// Returns `true` if moving `agent_id` to `target` does not increase the number of
+    /// connected components in the active particle HCP contact graph.
+    #[must_use]
+    pub fn move_preserves_connectivity(&self, agent_id: u32, target: GridPos) -> bool {
+        if self.active_ids.len() <= 1 {
+            return true;
+        }
+        let Some(agent) = self.agents.get(agent_id as usize) else {
+            return true;
+        };
+        let old_pos = agent.pos();
+        if old_pos == target {
+            return true;
+        }
+        let before = self.count_particle_components_override(None);
+        let after = self.count_particle_components_override(Some((agent_id, old_pos, target)));
+        after <= before
+    }
+
+    fn count_particle_components_override(
+        &self,
+        moved: Option<(u32, GridPos, GridPos)>,
+    ) -> usize {
+        if self.active_ids.is_empty() {
+            return 0;
+        }
+        if self.active_ids.len() == 1 {
+            return 1;
+        }
+
+        let mut visited = vec![false; self.agents.len()];
+        let mut queue = VecDeque::new();
+        let mut components = 0usize;
+
+        for &start_id in &self.active_ids {
+            if visited[start_id as usize] {
+                continue;
+            }
+            components += 1;
+            visited[start_id as usize] = true;
+            queue.push_back(start_id);
+
+            while let Some(u) = queue.pop_front() {
+                let agent = &self.agents[u as usize];
+                let mut probe_positions = [agent.pos(); 2];
+                let mut probe_len = 1usize;
+
+                if let Some((mid, _old_p, new_p)) = moved {
+                    if u == mid {
+                        probe_positions[0] = new_p;
+                    } else if agent.state == AgentState::Expanding && agent.target_pos() != agent.pos()
+                    {
+                        probe_positions[1] = agent.target_pos();
+                        probe_len = 2;
+                    }
+                } else if agent.state == AgentState::Expanding && agent.target_pos() != agent.pos()
+                {
+                    probe_positions[1] = agent.target_pos();
+                    probe_len = 2;
+                }
+
+                for &p in &probe_positions[..probe_len] {
+                    for npos in hcp_neighbors(p) {
+                        let nbr_id = if let Some((mid, old_p, new_p)) = moved {
+                            if npos == new_p {
+                                Some(mid)
+                            } else if npos == old_p {
+                                None
+                            } else {
+                                let occ = self.grid.occupant(npos.x, npos.y, npos.z);
+                                if occ != NO_AGENT && occ != mid {
+                                    Some(occ)
+                                } else {
+                                    None
+                                }
+                            }
+                        } else {
+                            let occ = self.grid.occupant(npos.x, npos.y, npos.z);
+                            if occ != NO_AGENT {
+                                Some(occ)
+                            } else {
+                                None
+                            }
+                        };
+
+                        if let Some(v) = nbr_id {
+                            if v != u
+                                && !visited[v as usize]
+                                && self.agents[v as usize].state != AgentState::Solidified
+                            {
+                                visited[v as usize] = true;
+                                queue.push_back(v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        components
+    }
+
+    fn refresh_connectivity_telemetry(&mut self, record_event: bool) {
+        let prev = self.component_count;
+        let now = self.count_particle_components();
+        self.component_count = now;
+        if now > self.max_component_count {
+            self.max_component_count = now;
+        }
+        if record_event && now > 1 && now > prev {
+            self.disconnection_events += 1;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // S#29: Communication rounds (Local & Circuits)
+    // -------------------------------------------------------------------------
+
+    /// Executes one explicit communication round (local 12-neighbour exchange and, under
+    /// `CommunicationModel::Circuits`, union-find pin circuits & beep propagation) without
+    /// overwriting manually staged `outbox`/`pending_beeps`.
+    pub fn step_communication(&mut self) {
+        match self.communication {
+            CommunicationModel::Implicit => {}
+            CommunicationModel::Local => {
+                let delivered =
+                    exchange_local_messages(&self.grid, &mut self.agents, &self.active_ids);
+                self.local_messages_delivered += delivered;
+            }
+            CommunicationModel::Circuits => {
+                let delivered =
+                    exchange_local_messages(&self.grid, &mut self.agents, &self.active_ids);
+                self.local_messages_delivered += delivered;
+                let outcome = propagate_circuits(
+                    &self.grid,
+                    &mut self.agents,
+                    &self.active_ids,
+                    self.circuit_pins_per_edge,
+                    self.pin_policy,
+                );
+                self.last_circuits = outcome.circuits;
+                self.circuit_beeps_sent += outcome.beeps_sent;
+                self.circuit_beeps_received += outcome.beeps_received;
+            }
+        }
+    }
+
+    /// Populates default status flags / congestion beeps for autonomous runs, then exchanges
+    /// messages and propagates circuits.
+    fn run_auto_communication_round(&mut self) {
+        if matches!(self.communication, CommunicationModel::Implicit) || self.active_ids.is_empty()
+        {
+            return;
+        }
+
+        for i in 0..self.active_ids.len() {
+            let id = self.active_ids[i];
+            let (blocked, on_hole_boundary, state_nibble) = {
+                let a = &self.agents[id as usize];
+                let blocked = !self.can_move_further_for_agent(a);
+                let on_hole_boundary = self.grid.is_hole_boundary(a.x, a.y, a.z);
+                let state_nibble = (a.mem_state as u8) & 0x0f;
+                (blocked, on_hole_boundary, state_nibble)
+            };
+            let status_byte =
+                0x01u8 | (if blocked { 0x02 } else { 0 }) | ((state_nibble & 0x0f) << 4);
+            let a = &mut self.agents[id as usize];
+            for slot in &mut a.outbox {
+                if *slot == 0 {
+                    *slot = status_byte;
+                }
+            }
+            if matches!(self.communication, CommunicationModel::Circuits) && a.pending_beeps == 0 {
+                if blocked {
+                    a.pending_beeps |= 1u32 << 0; // Global congestion beep
+                }
+                if on_hole_boundary {
+                    a.pending_beeps |= 1u32 << 1; // Planar hole-boundary beep
+                }
+            }
+        }
+
+        self.step_communication();
+
+        // React to received global congestion beeps on circuit round (non-oblivious only).
+        if matches!(self.communication, CommunicationModel::Circuits)
+            && !matches!(self.memory, MemoryModel::Oblivious)
+        {
+            let mask = self.memory.state_mask();
+            for &id in &self.active_ids {
+                let a = &mut self.agents[id as usize];
+                if (a.received_beeps & 1) != 0 {
+                    match self.memory {
+                        MemoryModel::Standard => {
+                            a.pref_dir_x = -a.pref_dir_x;
+                        }
+                        MemoryModel::ConstantBits(bits) => {
+                            let toggle_bit = if bits.clamp(1, 16) >= 5 { 1u16 << 4 } else { 1u16 };
+                            a.mem_state = (a.mem_state ^ toggle_bit) & mask;
+                        }
+                        MemoryModel::Oblivious => {}
+                    }
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Core movement, memory, orientation, and push-chain helpers
+    // -------------------------------------------------------------------------
+
     #[inline]
     fn is_node_blocked(
         &self,
@@ -326,15 +1192,134 @@ impl Simulator {
         }
         // Preserve exact RNG draw order from JS: color, prefDirZ, prefDirX.
         let color_idx = self.rng.next_index(CHANNEL_COLORS.len()) as u8;
-        let pref_dir_z = self.rng.next_sign();
-        let pref_dir_x = self.rng.next_sign();
+        let raw_pref_dir_z = self.rng.next_sign();
+        let raw_pref_dir_x = self.rng.next_sign();
+
+        let (pref_dir_z, pref_dir_x, init_mem_state) = match self.memory {
+            MemoryModel::Standard => (raw_pref_dir_z, raw_pref_dir_x, 0u16),
+            MemoryModel::Oblivious => (1, 1, 0u16),
+            MemoryModel::ConstantBits(bits) => {
+                let b = bits.clamp(1, 16);
+                let mask = self.memory.state_mask();
+                let mut state = 0u16;
+                if b >= 5 {
+                    if raw_pref_dir_x < 0 {
+                        state |= 1 << 4;
+                    }
+                    if b >= 6 && raw_pref_dir_z < 0 {
+                        state |= 1 << 5;
+                    }
+                } else {
+                    if raw_pref_dir_x < 0 {
+                        state |= 1 << 0;
+                    }
+                    if b >= 2 && raw_pref_dir_z < 0 {
+                        state |= 1 << 1;
+                    }
+                }
+                (1, 1, state & mask)
+            }
+        };
+
+        let frame = if matches!(self.orientation, OrientationModel::Full) {
+            LocalFrame::identity()
+        } else {
+            LocalFrame::sample(self.orientation, &mut self.rng)
+        };
 
         let id = self.agents.len() as u32;
-        self.agents
-            .push(Agent::new(x, y, z, color_idx, pref_dir_z, pref_dir_x));
+        let mut agent = Agent::new(x, y, z, color_idx, pref_dir_z, pref_dir_x);
+        agent.frame = frame;
+        agent.mem_state = init_mem_state;
+        self.agents.push(agent);
+        self.fair_epoch_done.push(false);
         self.grid.set_occupant(x, y, z, id);
         self.active_ids.push(id);
         Some(id)
+    }
+
+    fn record_move_memory(
+        &mut self,
+        agent_id: u32,
+        old_pos: GridPos,
+        new_pos: GridPos,
+        is_falling: bool,
+    ) {
+        let memory = self.memory;
+        let agent = &mut self.agents[agent_id as usize];
+        match memory {
+            MemoryModel::Standard => {
+                agent.last_pos = if is_falling { None } else { Some(old_pos) };
+            }
+            MemoryModel::Oblivious => {
+                agent.last_pos = None;
+                agent.mem_state = 0;
+            }
+            MemoryModel::ConstantBits(bits) => {
+                agent.last_pos = None;
+                let b = bits.clamp(1, 16);
+                let mask = memory.state_mask();
+                if b >= 4 {
+                    let back_code = if is_falling {
+                        0u16
+                    } else if let Some(gp) = hcp_port_between(new_pos, old_pos) {
+                        (agent.frame.global_to_local_port(gp) as u16) + 1
+                    } else {
+                        0u16
+                    };
+                    agent.mem_state = ((agent.mem_state & !0x000f) | (back_code & 0x000f)) & mask;
+                } else {
+                    agent.mem_state = agent.mem_state.wrapping_add(1) & mask;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn is_forbidden_backtrack(&self, agent: &Agent, candidate: GridPos) -> bool {
+        match self.memory {
+            MemoryModel::Standard => agent.last_pos == Some(candidate),
+            MemoryModel::Oblivious => false,
+            MemoryModel::ConstantBits(bits) => {
+                if bits.clamp(1, 16) < 4 {
+                    return false;
+                }
+                let code = (agent.mem_state & 0x000f) as usize;
+                if (1..=HCP_NEIGHBOR_COUNT).contains(&code) {
+                    let local_port = code - 1;
+                    let global_port = agent.frame.local_to_global_port(local_port);
+                    hcp_neighbors(agent.pos())[global_port] == candidate
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn effective_pref_dirs(&self, agent: &Agent) -> (i32, i32) {
+        match self.memory {
+            MemoryModel::Standard => (agent.pref_dir_x, agent.pref_dir_z),
+            MemoryModel::Oblivious => (1, 1),
+            MemoryModel::ConstantBits(bits) => {
+                let b = bits.clamp(1, 16);
+                if b >= 6 {
+                    let px = if (agent.mem_state & (1 << 4)) != 0 { -1 } else { 1 };
+                    let pz = if (agent.mem_state & (1 << 5)) != 0 { -1 } else { 1 };
+                    (px, pz)
+                } else if b == 5 {
+                    let px = if (agent.mem_state & (1 << 4)) != 0 { -1 } else { 1 };
+                    (px, 1)
+                } else if b >= 2 {
+                    let px = if (agent.mem_state & 1) != 0 { -1 } else { 1 };
+                    let pz = if (agent.mem_state & 2) != 0 { -1 } else { 1 };
+                    (px, pz)
+                } else {
+                    let px = if (agent.mem_state & 1) != 0 { -1 } else { 1 };
+                    (px, 1)
+                }
+            }
+        }
     }
 
     fn begin_expansion(
@@ -358,13 +1343,18 @@ impl Simulator {
         ) {
             return false;
         }
+        if matches!(self.connectivity, ConnectivityPolicy::Connected)
+            && !self.move_preserves_connectivity(agent_id, GridPos::new(target_x, target_y, target_z))
+        {
+            self.connectivity_rejections += 1;
+            return false;
+        }
+        let old_pos = self.agents[agent_id as usize].pos();
+        let new_pos = GridPos::new(target_x, target_y, target_z);
+        self.record_move_memory(agent_id, old_pos, new_pos, is_falling);
+
         let agent = &mut self.agents[agent_id as usize];
         agent.state = AgentState::Expanding;
-        agent.last_pos = if is_falling {
-            None
-        } else {
-            Some(GridPos::new(agent.x, agent.y, agent.z))
-        };
         agent.prev_x = agent.x;
         agent.prev_y = agent.y;
         agent.prev_z = agent.z;
@@ -381,7 +1371,8 @@ impl Simulator {
         true
     }
 
-    /// Injects one particle at `funnel_node`, triggering a recursive push chain if occupied.
+    /// Injects one particle at `funnel_node`, triggering a recursive push chain if occupied
+    /// in `Continuous` mode, or spawning at the funnel mouth in discrete scheduler modes.
     pub fn inject_particle(&mut self, funnel_node: GridPos) {
         let spawn_y = funnel_node.y + 1;
         if self.grid.is_wall(funnel_node.x, spawn_y, funnel_node.z) {
@@ -391,6 +1382,12 @@ impl Simulator {
         let blocking = self.grid.occupant(funnel_node.x, spawn_y, funnel_node.z);
         if blocking == NO_AGENT {
             let _ = self.create_agent_at(funnel_node.x, spawn_y, funnel_node.z);
+            return;
+        }
+
+        if !matches!(self.scheduler, SchedulerMode::Continuous) {
+            // In discrete scheduler modes, wait for the mouth particle to step away
+            // instead of starting a continuous animation push-chain.
             return;
         }
 
@@ -421,8 +1418,13 @@ impl Simulator {
             return false;
         }
 
-        let Some(target) = self.find_move_target(&agent) else {
-            if !self.can_move_further(&agent) {
+        let target = if self.uses_legacy_move_rules() {
+            self.find_move_target(&agent)
+        } else {
+            self.select_move_target(agent_id, false)
+        };
+        let Some(target) = target else {
+            if !self.can_move_further_for_agent(&agent) {
                 self.make_solid(agent_id, true);
             }
             return false;
@@ -450,6 +1452,7 @@ impl Simulator {
         )
     }
 
+    /// Exact legacy move target selection (100% parity for default `SimConfig`).
     #[inline]
     fn find_move_target(&self, agent: &Agent) -> Option<MoveTarget> {
         if self.grid.is_cavity(agent.x, agent.y - 1, agent.z) {
@@ -524,6 +1527,336 @@ impl Simulator {
         None
     }
 
+    /// General move selection honoring `OrientationModel`, `MemoryModel`, `AlgorithmMode`,
+    /// `CommunicationModel`, and `ConnectivityPolicy`.
+    fn select_move_target(&mut self, agent_id: u32, require_unoccupied: bool) -> Option<MoveTarget> {
+        let agent = self.agents[agent_id as usize];
+        let in_cavity = self.grid.is_cavity(agent.x, agent.y, agent.z);
+
+        // Funnel mouth gravity drop when particle is spawned above the cavity.
+        if !in_cavity {
+            let down = GridPos::new(agent.x, agent.y - 1, agent.z);
+            if self.grid.is_cavity(down.x, down.y, down.z)
+                && self.target_allowed(agent_id, down, require_unoccupied)
+            {
+                return Some(MoveTarget {
+                    x: down.x,
+                    y: down.y,
+                    z: down.z,
+                    is_falling: true,
+                });
+            }
+            let mut diag_tier = Vec::with_capacity(4);
+            for (dx, dy, dz) in DIAG_FALLS {
+                let p = GridPos::new(agent.x + dx, agent.y + dy, agent.z + dz);
+                if self.grid.is_cavity(p.x, p.y, p.z)
+                    && self.target_allowed(agent_id, p, require_unoccupied)
+                {
+                    diag_tier.push(MoveTarget {
+                        x: p.x,
+                        y: p.y,
+                        z: p.z,
+                        is_falling: true,
+                    });
+                }
+            }
+            if let Some(m) = self.pick_from_tier(&agent, &diag_tier) {
+                return Some(m);
+            }
+
+            // Top-layer trench guiding toward cavity.
+            if agent.y >= self.block.height - 2 {
+                let trench_x = self.block.width / 2;
+                if (agent.x - trench_x).abs() > 0 {
+                    let dir_x = (trench_x - agent.x).signum();
+                    let p = GridPos::new(agent.x + dir_x, agent.y, agent.z);
+                    if !self.grid.is_wall(p.x, p.y, p.z)
+                        && self.target_allowed(agent_id, p, require_unoccupied)
+                    {
+                        return Some(MoveTarget {
+                            x: p.x,
+                            y: p.y,
+                            z: p.z,
+                            is_falling: false,
+                        });
+                    }
+                } else if agent.z + 1 < self.block.depth {
+                    let p = GridPos::new(agent.x, agent.y, agent.z + 1);
+                    if !self.grid.is_wall(p.x, p.y, p.z)
+                        && self.target_allowed(agent_id, p, require_unoccupied)
+                    {
+                        return Some(MoveTarget {
+                            x: p.x,
+                            y: p.y,
+                            z: p.z,
+                            is_falling: false,
+                        });
+                    }
+                }
+                return None;
+            }
+        }
+
+        // Full orientation: standard vertical + horizontal tiers, honoring memory/RNG/connectivity/comm.
+        if matches!(self.orientation, OrientationModel::Full) {
+            let down = GridPos::new(agent.x, agent.y - 1, agent.z);
+            if self.grid.is_cavity(down.x, down.y, down.z)
+                && self.target_allowed(agent_id, down, require_unoccupied)
+            {
+                return Some(MoveTarget {
+                    x: down.x,
+                    y: down.y,
+                    z: down.z,
+                    is_falling: true,
+                });
+            }
+
+            let mut diag_tier = Vec::with_capacity(4);
+            for (dx, dy, dz) in DIAG_FALLS {
+                let p = GridPos::new(agent.x + dx, agent.y + dy, agent.z + dz);
+                if self.grid.is_cavity(p.x, p.y, p.z)
+                    && self.target_allowed(agent_id, p, require_unoccupied)
+                {
+                    diag_tier.push(MoveTarget {
+                        x: p.x,
+                        y: p.y,
+                        z: p.z,
+                        is_falling: true,
+                    });
+                }
+            }
+            if let Some(m) = self.pick_from_tier(&agent, &diag_tier) {
+                return Some(m);
+            }
+
+            if agent.y >= self.block.height - 2 {
+                let trench_x = self.block.width / 2;
+                if (agent.x - trench_x).abs() > 0 {
+                    let dir_x = (trench_x - agent.x).signum();
+                    let p = GridPos::new(agent.x + dir_x, agent.y, agent.z);
+                    if !self.grid.is_wall(p.x, p.y, p.z)
+                        && self.target_allowed(agent_id, p, require_unoccupied)
+                    {
+                        return Some(MoveTarget {
+                            x: p.x,
+                            y: p.y,
+                            z: p.z,
+                            is_falling: false,
+                        });
+                    }
+                } else if agent.z + 1 < self.block.depth {
+                    let p = GridPos::new(agent.x, agent.y, agent.z + 1);
+                    if !self.grid.is_wall(p.x, p.y, p.z)
+                        && self.target_allowed(agent_id, p, require_unoccupied)
+                    {
+                        return Some(MoveTarget {
+                            x: p.x,
+                            y: p.y,
+                            z: p.z,
+                            is_falling: false,
+                        });
+                    }
+                }
+                return None;
+            }
+
+            let (px, pz) = self.effective_pref_dirs(&agent);
+            let horiz_moves = [(0, 0, pz), (0, 0, -pz), (px, 0, 0), (-px, 0, 0)];
+            let mut horiz_tier = Vec::with_capacity(4);
+            for (dx, dy, dz) in horiz_moves {
+                let p = GridPos::new(agent.x + dx, agent.y + dy, agent.z + dz);
+                if !self.is_forbidden_backtrack(&agent, p)
+                    && self.grid.is_cavity(p.x, p.y, p.z)
+                    && self.target_allowed(agent_id, p, require_unoccupied)
+                {
+                    horiz_tier.push(MoveTarget {
+                        x: p.x,
+                        y: p.y,
+                        z: p.z,
+                        is_falling: false,
+                    });
+                }
+            }
+            return self.pick_from_tier(&agent, &horiz_tier);
+        }
+
+        // Non-Full orientation (S#27): navigate purely via this particle's local HCP frame.
+        let local_nbrs = agent.frame.local_neighbors(agent.pos());
+        let (px, pz) = self.effective_pref_dirs(&agent);
+
+        let local_down = if px >= 0 { [4usize, 5] } else { [5usize, 4] };
+        let local_z_pref = if pz >= 0 {
+            [6usize, 7, 8]
+        } else {
+            [9usize, 10, 11]
+        };
+        let local_z_alt = if pz >= 0 {
+            [9usize, 10, 11]
+        } else {
+            [6usize, 7, 8]
+        };
+        let local_lat = if px >= 0 { [0usize, 3] } else { [3usize, 0] };
+
+        // Tier 1: local downward ports [4, 5].
+        let mut tier = Vec::with_capacity(10);
+        for lp in local_down {
+            let p = local_nbrs[lp];
+            if !self.is_forbidden_backtrack(&agent, p)
+                && self.grid.is_cavity(p.x, p.y, p.z)
+                && self.target_allowed(agent_id, p, require_unoccupied)
+            {
+                tier.push(MoveTarget {
+                    x: p.x,
+                    y: p.y,
+                    z: p.z,
+                    is_falling: p.y < agent.y,
+                });
+            }
+        }
+        if let Some(m) = self.pick_from_tier(&agent, &tier) {
+            return Some(m);
+        }
+
+        // Tiers 2–4: local Z-triads and local lateral ports (combined under Randomized).
+        if matches!(self.algorithm, AlgorithmMode::Randomized) {
+            tier.clear();
+            for &lp in local_z_pref
+                .iter()
+                .chain(local_z_alt.iter())
+                .chain(local_lat.iter())
+            {
+                let p = local_nbrs[lp];
+                if !self.is_forbidden_backtrack(&agent, p)
+                    && self.grid.is_cavity(p.x, p.y, p.z)
+                    && self.target_allowed(agent_id, p, require_unoccupied)
+                {
+                    tier.push(MoveTarget {
+                        x: p.x,
+                        y: p.y,
+                        z: p.z,
+                        is_falling: p.y < agent.y,
+                    });
+                }
+            }
+            return self.pick_from_tier(&agent, &tier);
+        }
+
+        for group in [&local_z_pref[..], &local_z_alt[..], &local_lat[..]] {
+            tier.clear();
+            for &lp in group {
+                let p = local_nbrs[lp];
+                if !self.is_forbidden_backtrack(&agent, p)
+                    && self.grid.is_cavity(p.x, p.y, p.z)
+                    && self.target_allowed(agent_id, p, require_unoccupied)
+                {
+                    tier.push(MoveTarget {
+                        x: p.x,
+                        y: p.y,
+                        z: p.z,
+                        is_falling: p.y < agent.y,
+                    });
+                }
+            }
+            if let Some(m) = self.pick_from_tier(&agent, &tier) {
+                return Some(m);
+            }
+        }
+
+        None
+    }
+
+    fn target_allowed(&mut self, agent_id: u32, pos: GridPos, require_unoccupied: bool) -> bool {
+        if self.grid.is_wall(pos.x, pos.y, pos.z) {
+            return false;
+        }
+        if require_unoccupied {
+            let occ = self.grid.occupant(pos.x, pos.y, pos.z);
+            if occ != NO_AGENT && occ != agent_id {
+                return false;
+            }
+        }
+        if matches!(self.connectivity, ConnectivityPolicy::Connected)
+            && !self.move_preserves_connectivity(agent_id, pos)
+        {
+            self.connectivity_rejections += 1;
+            return false;
+        }
+        true
+    }
+
+    fn pick_from_tier(&mut self, agent: &Agent, candidates: &[MoveTarget]) -> Option<MoveTarget> {
+        if candidates.is_empty() {
+            return None;
+        }
+        if candidates.len() == 1 {
+            return Some(candidates[0]);
+        }
+        if matches!(self.algorithm, AlgorithmMode::Randomized) {
+            self.random_decisions += 1;
+            let idx = self.rng.next_index(candidates.len());
+            return Some(candidates[idx]);
+        }
+        // Under Local / Circuits, prefer a candidate whose local port did not signal congestion.
+        if !matches!(self.communication, CommunicationModel::Implicit) {
+            for &cand in candidates {
+                if let Some(gp) = hcp_port_between(agent.pos(), cand.pos()) {
+                    let lp = agent.frame.global_to_local_port(gp);
+                    if (agent.inbox[lp] & 0x02) == 0 {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+        Some(candidates[0])
+    }
+
+    /// Lists candidate neighbor coordinates an idle agent could potentially enter (for trapped check).
+    fn candidate_positions_for_trapped(&self, agent: &Agent) -> Vec<GridPos> {
+        let mut out = Vec::with_capacity(12);
+        let in_cavity = self.grid.is_cavity(agent.x, agent.y, agent.z);
+
+        if !in_cavity && agent.y >= self.block.height - 2 {
+            for (dx, dy, dz) in DOWN_MOVES {
+                let p = GridPos::new(agent.x + dx, agent.y + dy, agent.z + dz);
+                if self.grid.is_cavity(p.x, p.y, p.z) {
+                    out.push(p);
+                }
+            }
+            let trench_x = self.block.width / 2;
+            if (agent.x - trench_x).abs() > 0 {
+                let dir_x = (trench_x - agent.x).signum();
+                out.push(GridPos::new(agent.x + dir_x, agent.y, agent.z));
+            } else if agent.z + 1 < self.block.depth {
+                out.push(GridPos::new(agent.x, agent.y, agent.z + 1));
+            }
+            return out;
+        }
+
+        if matches!(self.orientation, OrientationModel::Full) {
+            for (dx, dy, dz) in DOWN_MOVES {
+                let p = GridPos::new(agent.x + dx, agent.y + dy, agent.z + dz);
+                if self.grid.is_cavity(p.x, p.y, p.z) {
+                    out.push(p);
+                }
+            }
+            for (dx, dy, dz) in ALL_HORIZ_MOVES {
+                let p = GridPos::new(agent.x + dx, agent.y + dy, agent.z + dz);
+                if !self.is_forbidden_backtrack(agent, p) && self.grid.is_cavity(p.x, p.y, p.z) {
+                    out.push(p);
+                }
+            }
+        } else {
+            let local_nbrs = agent.frame.local_neighbors(agent.pos());
+            for lp in [4usize, 5, 6, 7, 8, 9, 10, 11, 0, 3] {
+                let p = local_nbrs[lp];
+                if !self.is_forbidden_backtrack(agent, p) && self.grid.is_cavity(p.x, p.y, p.z) {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
     #[inline]
     fn can_move_further(&self, agent: &Agent) -> bool {
         if agent.y >= self.block.height - 2 {
@@ -547,9 +1880,48 @@ impl Simulator {
         false
     }
 
+    #[inline]
+    fn can_move_further_for_agent(&self, agent: &Agent) -> bool {
+        if self.uses_legacy_move_rules() {
+            return self.can_move_further(agent);
+        }
+        if !self.grid.is_cavity(agent.x, agent.y, agent.z) && agent.y >= self.block.height - 2 {
+            return true;
+        }
+        if matches!(self.orientation, OrientationModel::Full) {
+            if agent.y >= self.block.height - 2 {
+                return true;
+            }
+            for (dx, dy, dz) in DOWN_MOVES {
+                if self.grid.is_cavity(agent.x + dx, agent.y + dy, agent.z + dz) {
+                    return true;
+                }
+            }
+            for (dx, dy, dz) in ALL_HORIZ_MOVES {
+                let p = GridPos::new(agent.x + dx, agent.y + dy, agent.z + dz);
+                if !self.is_forbidden_backtrack(agent, p) && self.grid.is_cavity(p.x, p.y, p.z) {
+                    return true;
+                }
+            }
+            false
+        } else {
+            let local_nbrs = agent.frame.local_neighbors(agent.pos());
+            for lp in [4usize, 5, 6, 7, 8, 9, 10, 11, 0, 3] {
+                let p = local_nbrs[lp];
+                if !self.is_forbidden_backtrack(agent, p) && self.grid.is_cavity(p.x, p.y, p.z) {
+                    return true;
+                }
+            }
+            false
+        }
+    }
+
     fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
         let (x, y, z, tx, ty, tz) = {
             let agent = &mut self.agents[agent_id as usize];
+            if agent.state == AgentState::Solidified {
+                return;
+            }
             agent.state = AgentState::Solidified;
             (
                 agent.x,
@@ -585,6 +1957,252 @@ impl Simulator {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // S#28: Discrete activation schedulers
+    // -------------------------------------------------------------------------
+
+    fn commit_discrete_move(&mut self, agent_id: u32, target: MoveTarget) {
+        let old_pos = self.agents[agent_id as usize].pos();
+        let new_pos = target.pos();
+        self.grid
+            .clear_occupant_if(old_pos.x, old_pos.y, old_pos.z, agent_id);
+        self.record_move_memory(agent_id, old_pos, new_pos, target.is_falling);
+        {
+            let a = &mut self.agents[agent_id as usize];
+            a.prev_x = old_pos.x;
+            a.prev_y = old_pos.y;
+            a.prev_z = old_pos.z;
+            a.x = new_pos.x;
+            a.y = new_pos.y;
+            a.z = new_pos.z;
+            a.target_x = new_pos.x;
+            a.target_y = new_pos.y;
+            a.target_z = new_pos.z;
+            a.state = AgentState::Contracted;
+            a.progress = 0.0;
+        }
+        self.grid
+            .set_occupant(new_pos.x, new_pos.y, new_pos.z, agent_id);
+
+        if self.should_solidify_discrete(agent_id) {
+            self.make_solid(agent_id, true);
+        }
+    }
+
+    #[inline]
+    fn should_solidify_discrete(&self, agent_id: u32) -> bool {
+        let a = &self.agents[agent_id as usize];
+        a.state != AgentState::Solidified
+            && self.grid.is_cavity(a.x, a.y, a.z)
+            && !self.can_move_further_for_agent(a)
+    }
+
+    fn shuffle_ids(&mut self, slice: &mut [u32]) {
+        let len = slice.len();
+        for i in (1..len).rev() {
+            let j = self.rng.next_index(i + 1);
+            slice.swap(i, j);
+        }
+    }
+
+    fn select_fair_async_subset(&mut self) -> Vec<u32> {
+        if self.active_ids.is_empty() {
+            return Vec::new();
+        }
+        if self.fair_epoch_done.len() < self.agents.len() {
+            self.fair_epoch_done.resize(self.agents.len(), false);
+        }
+
+        let mut unactivated: Vec<u32> = self
+            .active_ids
+            .iter()
+            .copied()
+            .filter(|&id| !self.fair_epoch_done[id as usize])
+            .collect();
+
+        if unactivated.is_empty() {
+            for &id in &self.active_ids {
+                self.fair_epoch_done[id as usize] = false;
+            }
+            unactivated = self.active_ids.clone();
+        }
+
+        self.shuffle_ids(&mut unactivated);
+        let k = unactivated.len().div_ceil(2).max(1);
+        unactivated.truncate(k);
+
+        // Under WeakAsync, include an extra active peer when available so concurrent
+        // stale-snapshot interleavings actually occur when >= 2 particles are active.
+        if matches!(self.scheduler, SchedulerMode::WeakAsync)
+            && unactivated.len() == 1
+            && self.active_ids.len() >= 2
+        {
+            let chosen0 = unactivated[0];
+            if let Some(&peer) = self.active_ids.iter().find(|&&id| id != chosen0) {
+                unactivated.push(peer);
+            }
+        }
+        unactivated
+    }
+
+    /// Executes a single discrete scheduler round (returns the number of particle activations).
+    pub fn step_discrete(&mut self) -> u64 {
+        if self.active_ids.is_empty() {
+            self.scheduler_rounds += 1;
+            return 0;
+        }
+
+        match self.scheduler {
+            SchedulerMode::Continuous => 0,
+            SchedulerMode::Sequential => {
+                let len = self.active_ids.len();
+                let idx = if matches!(self.algorithm, AlgorithmMode::Randomized) {
+                    self.random_decisions += 1;
+                    self.rng.next_index(len)
+                } else {
+                    let i = self.scheduler_cursor % len;
+                    self.scheduler_cursor = (i + 1) % len;
+                    i
+                };
+                let id = self.active_ids[idx];
+                if let Some(target) = self.select_move_target(id, true) {
+                    self.commit_discrete_move(id, target);
+                } else if self.should_solidify_discrete(id) {
+                    self.make_solid(id, true);
+                }
+                self.scheduler_rounds += 1;
+                self.scheduler_activations += 1;
+                1
+            }
+            SchedulerMode::Synchronous => {
+                let ids = self.active_ids.clone();
+                let mut proposals: BTreeMap<GridPos, Vec<(u32, MoveTarget)>> = BTreeMap::new();
+                let mut to_solidify: Vec<u32> = Vec::new();
+
+                // Phase 1: Simultaneous Look & Compute on frozen round-start snapshot.
+                for &id in &ids {
+                    if let Some(target) = self.select_move_target(id, true) {
+                        proposals.entry(target.pos()).or_default().push((id, target));
+                    } else if self.should_solidify_discrete(id) {
+                        to_solidify.push(id);
+                    }
+                }
+
+                // Phase 2: Deterministic (or randomized) target-conflict resolution & commit.
+                for (_pos, contenders) in proposals {
+                    let (winner_id, winner_target) = if contenders.len() == 1 {
+                        contenders[0]
+                    } else {
+                        self.conflict_aborts += (contenders.len() - 1) as u64;
+                        if matches!(self.algorithm, AlgorithmMode::Randomized) {
+                            self.random_decisions += 1;
+                            let pick = self.rng.next_index(contenders.len());
+                            contenders[pick]
+                        } else {
+                            contenders[0]
+                        }
+                    };
+
+                    if self.agents[winner_id as usize].state == AgentState::Solidified {
+                        continue;
+                    }
+                    if matches!(self.connectivity, ConnectivityPolicy::Connected)
+                        && !self.move_preserves_connectivity(winner_id, winner_target.pos())
+                    {
+                        self.connectivity_rejections += 1;
+                        continue;
+                    }
+                    self.commit_discrete_move(winner_id, winner_target);
+                }
+
+                for id in to_solidify {
+                    if self.should_solidify_discrete(id) {
+                        self.make_solid(id, true);
+                    }
+                }
+
+                let activated = ids.len() as u64;
+                self.scheduler_rounds += 1;
+                self.scheduler_activations += activated;
+                activated
+            }
+            SchedulerMode::StrongAsync => {
+                let chosen = self.select_fair_async_subset();
+                let activated = chosen.len() as u64;
+                for id in chosen {
+                    if let Some(slot) = self.fair_epoch_done.get_mut(id as usize) {
+                        *slot = true;
+                    }
+                    if self.agents[id as usize].state == AgentState::Solidified {
+                        continue;
+                    }
+                    if let Some(target) = self.select_move_target(id, true) {
+                        self.commit_discrete_move(id, target);
+                    } else if self.should_solidify_discrete(id) {
+                        self.make_solid(id, true);
+                    }
+                }
+                self.scheduler_rounds += 1;
+                self.scheduler_activations += activated;
+                activated
+            }
+            SchedulerMode::WeakAsync => {
+                let chosen = self.select_fair_async_subset();
+                let activated = chosen.len() as u64;
+
+                // Non-atomic stale Look phase: all selected particles plan against pre-step grid.
+                let mut planned: Vec<(u32, Option<MoveTarget>)> = Vec::with_capacity(chosen.len());
+                for &id in &chosen {
+                    let action = self.select_move_target(id, true);
+                    planned.push((id, action));
+                }
+
+                // Interleave move execution in seeded adversarial order.
+                let len = planned.len();
+                for i in (1..len).rev() {
+                    let j = self.rng.next_index(i + 1);
+                    planned.swap(i, j);
+                }
+
+                for (id, action) in planned {
+                    if let Some(slot) = self.fair_epoch_done.get_mut(id as usize) {
+                        *slot = true;
+                    }
+                    if self.agents[id as usize].state == AgentState::Solidified {
+                        continue;
+                    }
+                    if let Some(target) = action {
+                        // Stale-snapshot check on live grid.
+                        let occ = self.grid.occupant(target.x, target.y, target.z);
+                        if self.grid.is_wall(target.x, target.y, target.z)
+                            || (occ != NO_AGENT && occ != id)
+                        {
+                            self.conflict_aborts += 1;
+                            continue;
+                        }
+                        if matches!(self.connectivity, ConnectivityPolicy::Connected)
+                            && !self.move_preserves_connectivity(id, target.pos())
+                        {
+                            self.connectivity_rejections += 1;
+                            continue;
+                        }
+                        self.commit_discrete_move(id, target);
+                    } else if self.should_solidify_discrete(id) {
+                        self.make_solid(id, true);
+                    }
+                }
+
+                self.scheduler_rounds += 1;
+                self.scheduler_activations += activated;
+                activated
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Main simulation tick
+    // -------------------------------------------------------------------------
+
     /// Advances the simulation by `dt` seconds.
     pub fn update(&mut self, dt: f64) {
         self.sim_time += dt;
@@ -600,31 +2218,63 @@ impl Simulator {
             }
         }
 
-        // Single-pass in-place compaction: zero heap allocations, exact creation order.
-        let mut write = 0;
-        let len = self.active_ids.len();
-        let speed = self.agent_speed;
-        for read in 0..len {
-            let id = self.active_ids[read];
-            let handed_off = self.agents[id as usize].advance_phase(dt, speed);
-            if let Some(old) = handed_off {
-                self.grid.clear_occupant_if(old.x, old.y, old.z, id);
-                let a = &self.agents[id as usize];
-                self.grid.set_occupant(a.x, a.y, a.z, id);
-            }
+        if !matches!(self.communication, CommunicationModel::Implicit) {
+            self.run_auto_communication_round();
+        }
 
-            let should_solidify = {
-                let a = &self.agents[id as usize];
-                a.is_idle() && !self.can_move_further(a)
-            };
-            if should_solidify {
-                self.make_solid(id, false);
-            } else {
-                self.active_ids[write] = id;
-                write += 1;
+        if matches!(self.scheduler, SchedulerMode::Continuous) {
+            // Single-pass in-place compaction: zero heap allocations, exact creation order.
+            let mut write = 0;
+            let len = self.active_ids.len();
+            let speed = self.agent_speed;
+            for read in 0..len {
+                let id = self.active_ids[read];
+                let handed_off = self.agents[id as usize].advance_phase(dt, speed);
+                if let Some(old) = handed_off {
+                    self.grid.clear_occupant_if(old.x, old.y, old.z, id);
+                    let a = &self.agents[id as usize];
+                    self.grid.set_occupant(a.x, a.y, a.z, id);
+                }
+
+                let should_solidify = {
+                    let a = &self.agents[id as usize];
+                    a.is_idle() && !self.can_move_further_for_agent(a)
+                };
+                if should_solidify {
+                    self.make_solid(id, false);
+                } else {
+                    self.active_ids[write] = id;
+                    write += 1;
+                }
+            }
+            self.active_ids.truncate(write);
+        } else {
+            let _ = self.step_discrete();
+        }
+
+        // S#26: Optional periodic trapped/stranded agent scan.
+        if self.detect_trapped && !self.active_ids.is_empty() {
+            self.trapped_scan_timer += dt;
+            if self.trapped_scan_timer >= self.trapped_scan_interval {
+                self.trapped_scan_timer = 0.0;
+                let _ = self.scan_for_stranded_agent();
             }
         }
-        self.active_ids.truncate(write);
+
+        // S#26: Drain forced solidification queue if active.
+        if !self.solidify_queue.is_empty() {
+            let _ = self.process_solidify_queue(dt);
+        }
+
+        // S#26: Optional automatic completion detection.
+        if self.auto_complete {
+            let _ = self.check_simulation_complete();
+        }
+
+        // S#31: Track connected components when connectivity policy is active.
+        if !matches!(self.connectivity, ConnectivityPolicy::Unchecked) {
+            self.refresh_connectivity_telemetry(true);
+        }
     }
 
     /// Injects one particle at every placed funnel (used by manual injection schedules).
