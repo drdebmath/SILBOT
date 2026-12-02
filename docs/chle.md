@@ -237,7 +237,9 @@ the path of a JSON file is still the 3D runner (the hub sends it a JSON
 request on stdin), and a request `{"planar": {"spec": "ring6", "sched": "seq",
 "seed": 1}}` on stdin runs the planar model and answers
 `{"model": "planar", "spec": …, "status": {…}}` (add `"rounds": true` for the
-per-round rows). The fork's `cavity3d` command is not here: the 3D runner is
+per-round rows). A JSON request takes inline specs only (a preset,
+`random:N,H,SEED`, `q,r` pairs or ASCII art): `file:PATH` is refused there, so
+a request cannot read local files, and spec errors give a position, not the text. The fork's `cavity3d` command is not here: the 3D runner is
 `silbot run [config.json]`.
 
 **Web.** `web/planar.html` is rebuilt on our visual kit (`web/kit/`): the

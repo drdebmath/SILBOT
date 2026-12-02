@@ -137,8 +137,9 @@ pub fn parse(spec: &str) -> Result<Vec<Hex>, String> {
         let parts: Vec<&str> = args.split(',').map(str::trim).collect();
         let num = |i: usize, d: u64| -> Result<u64, String> {
             parts.get(i).map_or(Ok(d), |p| {
-                p.parse::<u64>()
-                    .map_err(|_| format!("bad number '{p}' in '{s}'"))
+                p.parse::<u64>().map_err(|_| {
+                    format!("random:N,H,SEED: argument {} is not a whole number", i + 1)
+                })
             })
         };
         let n = num(0, 60)? as usize;
@@ -154,7 +155,7 @@ pub fn parse(spec: &str) -> Result<Vec<Hex>, String> {
     };
     if nodes.is_empty() {
         return Err(format!(
-            "no particles in '{s}' (unknown preset? try one of: {})",
+            "no particles found (unknown preset? try one of: {})",
             preset_names()
         ));
     }
@@ -189,7 +190,13 @@ fn parse_art(text: &str) -> Result<Vec<Hex>, String> {
                     out.push(((c - r - par).div_euclid(2), r));
                 }
                 '.' | ' ' | '\t' => {}
-                other => return Err(format!("unexpected character '{other}' in ASCII art")),
+                _ => {
+                    return Err(format!(
+                        "row {} col {}: unexpected character in ASCII art (use o for a particle, . or a space for an empty node)",
+                        row + 1,
+                        col + 1
+                    ))
+                }
             }
         }
     }
@@ -198,21 +205,25 @@ fn parse_art(text: &str) -> Result<Vec<Hex>, String> {
 
 fn parse_coords(s: &str) -> Result<Vec<Hex>, String> {
     let mut out = Vec::new();
-    for tok in s
+    // Errors give the item's position, not its text (a `file:` spec must not
+    // echo the file back).
+    for (k, tok) in s
         .split(|c: char| c.is_whitespace() || c == ';')
         .filter(|t| !t.is_empty())
+        .enumerate()
     {
+        let item = k + 1;
         let (a, b) = tok
             .split_once(',')
-            .ok_or_else(|| format!("expected q,r but got '{tok}'"))?;
+            .ok_or_else(|| format!("item {item}: expected a q,r pair"))?;
         let q = a
             .trim()
             .parse::<i32>()
-            .map_err(|_| format!("bad q in '{tok}'"))?;
+            .map_err(|_| format!("item {item}: q is not an integer"))?;
         let r = b
             .trim()
             .parse::<i32>()
-            .map_err(|_| format!("bad r in '{tok}'"))?;
+            .map_err(|_| format!("item {item}: r is not an integer"))?;
         out.push((q, r));
     }
     Ok(out)

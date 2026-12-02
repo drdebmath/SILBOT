@@ -31,6 +31,7 @@ usage:
   (each also as `silbot planar <command> ...`)
 
 SPEC     preset name | random:N,H,SEED | file:PATH | \"q,r q,r ...\"
+         (file:PATH only as a command-line argument, never in a JSON request)
 options  --algo chle|lesc            (default chle)
          --sched async|seq           (default async: Look and Act are separate events)
          --seed N                    (default 1; orientations + schedule)
@@ -70,10 +71,19 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(Args { pos, flags })
 }
 
-fn load_spec(s: &str) -> Result<(Vec<(i32, i32)>, String), String> {
-    if let Some(path) = s.strip_prefix("file:") {
+/// Load a SPEC. `file:PATH` is read only when `allow_files` is set, which only
+/// command-line arguments do: a JSON request (the hub's runner) gets inline
+/// specs only. Errors name the place in the text, never its contents.
+fn load_spec(s: &str, allow_files: bool) -> Result<(Vec<(i32, i32)>, String), String> {
+    if let Some(path) = s.trim_start().strip_prefix("file:") {
+        if !allow_files {
+            return Err("file: specs are accepted only as a command-line argument; \
+                 send a preset, random:N,H,SEED, or inline q,r / ASCII text"
+                .into());
+        }
         let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-        return Ok((spec::parse(&text)?, s.to_string()));
+        let nodes = spec::parse(&text).map_err(|e| format!("{path}: {e}"))?;
+        return Ok((nodes, s.to_string()));
     }
     Ok((spec::parse(s)?, s.to_string()))
 }
@@ -200,7 +210,7 @@ fn print_rounds(rounds: &[RoundStat]) {
 
 fn cmd_show(a: &Args) -> Result<(), String> {
     let spec_s = a.pos.get(1).ok_or("show needs SPEC")?;
-    let (nodes, _) = load_spec(spec_s)?;
+    let (nodes, _) = load_spec(spec_s, true)?;
     let mut sim = PlanarSim::new(nodes, options(a)?)?;
     println!("legend: o contracted, e expanded, * hole (in), + semi-occupied, . exterior (out)");
     println!(
@@ -253,7 +263,7 @@ fn cmd_show(a: &Args) -> Result<(), String> {
 
 fn cmd_run(a: &Args) -> Result<bool, String> {
     let spec_s = a.pos.get(1).ok_or("run needs SPEC")?;
-    let (nodes, label) = load_spec(spec_s)?;
+    let (nodes, label) = load_spec(spec_s, true)?;
     let mut o = options(a)?;
     let trace = a.flags.get("trace").cloned();
     let rounds_csv = a.flags.get("rounds").cloned();
@@ -316,7 +326,7 @@ fn cmd_sweep(a: &Args) -> Result<bool, String> {
         s0.parse().map_err(|_| "bad seed")?,
         s1.parse().map_err(|_| "bad seed")?,
     );
-    let (nodes, _) = load_spec(spec_s)?;
+    let (nodes, _) = load_spec(spec_s, true)?;
     let mut ok = 0;
     let mut verdicts: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let (mut ev, mut rd) = (Vec::new(), Vec::new());
@@ -370,7 +380,9 @@ fn cmd_sweep(a: &Args) -> Result<bool, String> {
 /// The JSON form of `run`, for `silbot run` with `{"planar": {...}}` on stdin
 /// (the hub's runner). Keys: `spec` (required), `algo`, `sched`, `seed`,
 /// `walls`, `contract`, `delay`, `max_rounds`, `max_steps` (as the flags), and
-/// `rounds: true` to include the per-round compaction status. Prints
+/// `rounds: true` to include the per-round compaction status. `spec` must be
+/// inline (a preset, `random:N,H,SEED`, `q,r` pairs or ASCII art): `file:` is
+/// refused here, so a request cannot read local files. Prints
 /// `{"model":"planar","spec":..,"status":{..},"rounds":[..]}`.
 pub fn run_json(req: &serde_json::Value) -> Result<String, String> {
     let obj = req
@@ -409,7 +421,7 @@ pub fn run_json(req: &serde_json::Value) -> Result<String, String> {
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     o.record_rounds = want_rounds;
-    let (nodes, label) = load_spec(spec_s)?;
+    let (nodes, label) = load_spec(spec_s, false)?;
     let mut sim = PlanarSim::new(nodes, o)?;
     let st = sim.run(None);
     let rounds = if want_rounds {
@@ -462,6 +474,64 @@ pub fn main(args: &[String]) -> ExitCode {
         Err(e) => {
             eprintln!("error: {e}");
             ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file whose contents must never come back in an error message.
+    fn secret_file(name: &str, contents: &str) -> std::path::PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("silbot-planar-{name}-{}.txt", std::process::id()));
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    /// Finding 1 (review of adapt-fork-chle): the JSON request on stdin is what
+    /// the hub's runner sends, so it must not read local files at all.
+    #[test]
+    fn json_request_refuses_file_specs_without_reading_them() {
+        let path = secret_file("json", "TOP-SECRET-LINE\n");
+        for spec in [
+            format!("file:{}", path.display()),
+            format!("  file:{}", path.display()),
+        ] {
+            let req = serde_json::json!({ "spec": spec });
+            let err = run_json(&req).expect_err("file: must be refused in JSON mode");
+            assert!(!err.contains("TOP-SECRET"), "leaked file contents: {err}");
+            assert!(err.contains("file:"), "unclear refusal: {err}");
+        }
+        // A file that would parse is refused just the same.
+        let ok = secret_file("json-ok", "0,0 1,0\n");
+        let req = serde_json::json!({ "spec": format!("file:{}", ok.display()) });
+        assert!(run_json(&req).is_err());
+        // Inline specs still work.
+        assert!(run_json(&serde_json::json!({ "spec": "ring6" })).is_ok());
+        assert!(run_json(&serde_json::json!({ "spec": "0,0 1,0 2,0" })).is_ok());
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(ok);
+    }
+
+    /// The CLI may read `file:PATH`, but a parse error names the place, not the text.
+    #[test]
+    fn file_spec_errors_do_not_echo_contents() {
+        for (name, text) in [
+            ("art", "o SECRETWORD o\n"),
+            ("coords", "0,0 SECRETWORD\n"),
+            ("words", "SECRETWORD\n"),
+            ("bad-q", "SECRETWORD,0\n"),
+        ] {
+            let path = secret_file(name, text);
+            let err = load_spec(&format!("file:{}", path.display()), true)
+                .expect_err("not a configuration");
+            assert!(
+                !err.contains("SECRET"),
+                "{name}: leaked file contents: {err}"
+            );
+            let _ = std::fs::remove_file(path);
         }
     }
 }
