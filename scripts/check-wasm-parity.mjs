@@ -134,5 +134,39 @@ for (const sched of ["seq", "async"]) {
     guard(st.events === n, `native ${sched} --max-steps ${n} gave ${st.events} events`);
   }
 }
-console.log(`planar entry points: ${guardFailures ? `${guardFailures} failure(s)` : "delay, coordinates, seek and --max-steps checks pass"}`);
+// Second review, finding 2: a deferred Act (async with a delay) is not an event, so
+// every step_many(1) that returns 1 advances events() by exactly 1, the stepped run
+// ends where the full run ends, and --max-steps N with --delay stops after N events.
+for (const [spec, seed, delay] of [["ring6", 1, 20], ["hex3-hole7", 42, 5], ["annulus", 7, 1000]]) {
+  const full = new PlanarEngine(spec, "chle", "async", seed, "occupied", "any-empty", delay);
+  while (full.step_many(100000) > 0) { /* run to the end */ }
+  const fullText = full.status_json();
+  full.free();
+  const eng = new PlanarEngine(spec, "chle", "async", seed, "occupied", "any-empty", delay);
+  let calls = 0;
+  for (;;) {
+    const before = eng.events();
+    const got = eng.step_many(1);
+    if (got === 0) break;
+    calls++;
+    if (eng.events() !== before + 1) {
+      guard(false, `wasm ${spec} delay ${delay}: step_many(1) call ${calls} returned ${got}, events ${before} -> ${eng.events()}`);
+      break;
+    }
+  }
+  guard(eng.events() === calls, `wasm ${spec} delay ${delay}: ${calls} counted steps, ${eng.events()} events`);
+  guard(eng.status_json() === fullText, `wasm ${spec} delay ${delay}: stepped run differs from the full run`);
+  eng.free();
+  for (const n of [1, 7, 33]) {
+    let out;
+    try {
+      out = execFileSync(native, ["run", spec, "--json", "--sched", "async", "--seed", String(seed), "--delay", String(delay), "--max-steps", String(n)], { encoding: "utf8" });
+    } catch (e) {
+      out = String(e.stdout ?? "");
+    }
+    const st = JSON.parse(out.trim());
+    guard(st.events === n, `native ${spec} --delay ${delay} --max-steps ${n} gave ${st.events} events`);
+  }
+}
+console.log(`planar entry points: ${guardFailures ? `${guardFailures} failure(s)` : "delay, coordinates, seek, --max-steps and delayed-step checks pass"}`);
 process.exit(failures || planarFailures || guardFailures ? 1 : 0);

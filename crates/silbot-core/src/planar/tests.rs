@@ -635,3 +635,50 @@ fn section6_names_the_line9_fallback_of_each_run() {
         assert!(case.contains(&want), "{label}: expected '{want}'");
     }
 }
+
+/// Second review, finding 2: under the async scheduler with a delay, a deferred
+/// Act is not an event. Every `step()` that returns true logs exactly one event
+/// (ring6, CHLE, seed 1, delay 20: the seventh step used to return true with the
+/// event count still 6), stepping one event at a time gives the same events as the
+/// full run, and `--max-steps N` stops after exactly N events.
+#[test]
+fn delayed_async_steps_are_events() {
+    for (spec_s, seed, delay) in [
+        ("ring6", 1, 20),
+        ("hex3-hole7", 42, 5),
+        ("annulus", 7, 1000),
+    ] {
+        let mut o = opts(Algo::Chle, Sched::Async, seed);
+        o.delay = delay;
+        let mut full = sim(spec_s, o.clone());
+        let full_status = full.run(None).to_json();
+        let log = full.log().to_vec();
+        assert!(!log.is_empty());
+        let mut s = sim(spec_s, o.clone());
+        let mut k = 0u64;
+        while s.step() {
+            k += 1;
+            assert_eq!(s.events(), k, "{spec_s} delay {delay}: step {k}");
+            assert_eq!(
+                s.last_event().unwrap().to_json(),
+                log[k as usize - 1].to_json(),
+                "{spec_s} delay {delay}"
+            );
+        }
+        assert_eq!(k, log.len() as u64);
+        assert_eq!(s.status().to_json(), full_status);
+        // run(Some(m)) counts events too.
+        let mut part = sim(spec_s, o.clone());
+        assert_eq!(part.run(Some(9)).events, 9.min(log.len() as u64));
+        for n in [1, 6, 7, 33] {
+            let mut capped = o.clone();
+            capped.max_steps = n;
+            let st = sim(spec_s, capped).run(None);
+            assert_eq!(
+                st.events,
+                n.min(log.len() as u64),
+                "{spec_s} --max-steps {n}"
+            );
+        }
+    }
+}

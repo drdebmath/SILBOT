@@ -44,7 +44,7 @@ CHLE and does not claim to; its toolbar link to the planar page says so.
 | 2-hop vision; a node is seen as empty, contracted or expanded | `View`: the 19 nodes within distance 2, labelled `Cont / Exp / In / Out`. Rules receive only this. |
 | Exterior awareness: an empty node is `in` (hole) or `out` (exterior) | Global flood fill from outside the bounding box (`oracle.rs`), standing in for the paper's local sensing. Particles only read labels inside their own view. |
 | No chirality, no common orientation | Each particle gets a seeded random rotation (0–300°) and reflection. Decisions are computed in the local frame and mapped back. Where the pseudocode leaves a choice open ("expand along (p,q)" with two candidates), the particle takes the first candidate in its own frame, so the choice is arbitrary but deterministic. |
-| Fully asynchronous, non-atomic Look / Compute / Move | `--sched async`: Look (sense + decide) and Act are separate scheduler events; others may move in between, so Acts can use stale views. `--delay K` defers each Act with probability K/(K+1) for longer staleness. `--sched seq` makes Look+Act atomic: a particle's Act is the event right after its Look, with nothing in between. In both schedulers a Look and an Act are each one scheduler event (one `step`), as the event counts and traces have always counted them. |
+| Fully asynchronous, non-atomic Look / Compute / Move | `--sched async`: Look (sense + decide) and Act are separate scheduler events; others may move in between, so Acts can use stale views. `--delay K` defers each Act with probability K/(K+1) for longer staleness. `--sched seq` makes Look+Act atomic: a particle's Act is the event right after its Look, with nothing in between. In both schedulers a Look and an Act are each one scheduler event (one `step`), as the event counts and traces have always counted them; a deferred Act is not an event (the scheduler moves on to the next particle within the same `step`). |
 | Expansion is a commitment; next activation contracts into the target if it is empty | Committed actions are executed as decided. An expanded particle contracts only if its target node is empty when it acts; otherwise it stays expanded. |
 | Two particles expanding on the same edge: exactly one succeeds | The second expansion on an edge already taken by the opposite particle is rejected (`expand-blocked` event). |
 | Two expanded particles, one free target node: exactly one contracts | Whoever acts first contracts; the other stays expanded (`contract-blocked`). |
@@ -267,6 +267,18 @@ bounding box at most 2^22 nodes (far-apart nodes used to wrap into
 neighbours); `--delay` is 0..=1000 at every entry point (CLI, JSON request,
 Wasm), and its draw is computed in 64 bits (it wrapped on wasm32 at
 4294967295 and trapped). A JSON request takes inline specs only (below).
+*A deferred Act is not a step* (second review). With `--sched async --delay K`
+a deferral used to end a `step` with no event, so the page's `step_many(1)`
+could report a step while the event count stayed put (ring6, seed 1, delay
+20: the seventh step). Now the scheduler moves on to the next particle within
+the same `step` until an event happens (bounded by `MAX_DEFERRALS_PER_EVENT`,
+10^6, which is never reached in practice: an Act is then executed), so every
+step is exactly one event. The draws and events are the same as before, only
+grouped differently. Re-checked against the fork's CLI: 61 commands (sections
+3, 6 and 8, the whole section 5 table, the delay sweeps of section 5, and full
+runs with `--delay` 3 to 1000 with traces and CSVs) are byte-identical, and
+so are 9 delayed runs with `--max-steps` 7, 50 and 500 (the step limit
+already counted events).
 
 **CLI.** `silbot presets | show | run SPEC | sweep` as in the fork, plus
 `silbot planar …` as an explicit prefix. `silbot run` with no argument or with
@@ -315,7 +327,7 @@ does not complete in either order on this engine.
 ## 8. Reproducing
 
 ```sh
-cargo test --workspace                      # 77 tests: 35 planar, 15 push order, chains and rounds, 2 CLI, the rest 3D
+cargo test --workspace                      # 84 tests: 36 planar, 15 push order, chains and rounds, 5 contact graph, 3 CLI, the rest 3D
 cargo build --release -p silbot-cli         # builds target/release/silbot
 ./target/release/silbot presets
 ./target/release/silbot show ring6          # every particle's view and eligible move
@@ -346,7 +358,7 @@ blocked contractions. The step limit stops after exactly N scheduler events
 (`step_limit_stops_after_exactly_n_events`); verdict `step-limit`.
 
 **Checked (2 Dec 2026, this repository).** `cargo test --workspace`: 64/64
-pass (77/77 after the review fixes of section 7, whose re-check against the
+pass (77/77 after the review fixes of section 7, 84/84 after the second review, whose re-check against the
 fork's CLI is described there). The section 5 table reproduces in every cell (about two CPU-minutes for
 the whole table), the section 6 runs give the same output as the fork's CLI,
 and the rules were not changed. `scripts/check-wasm-parity.mjs` gives 42/42

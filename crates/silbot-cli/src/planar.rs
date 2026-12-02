@@ -517,6 +517,32 @@ mod tests {
         let _ = std::fs::remove_file(ok);
     }
 
+    /// Second review, finding 2: `--max-steps N` with `--delay` stops after exactly
+    /// N events (CLI flags and the JSON request share `options`).
+    #[test]
+    fn max_steps_with_delay_gives_exactly_n_events() {
+        for n in [1u64, 7, 40] {
+            let mut flags = BTreeMap::new();
+            for (k, v) in [("sched", "async"), ("seed", "1"), ("delay", "20")] {
+                flags.insert(k.to_string(), v.to_string());
+            }
+            flags.insert("max-steps".to_string(), n.to_string());
+            let o = options(&Args {
+                pos: Vec::new(),
+                flags,
+            })
+            .unwrap();
+            let (nodes, _) = load_spec("ring6", false).unwrap();
+            let st = PlanarSim::new(nodes, o).unwrap().run(None);
+            assert_eq!(st.events, n, "--max-steps {n}");
+            let req = serde_json::json!({
+                "spec": "ring6", "sched": "async", "seed": 1, "delay": 20, "max_steps": n
+            });
+            let out: serde_json::Value = serde_json::from_str(&run_json(&req).unwrap()).unwrap();
+            assert_eq!(out["status"]["events"], n, "JSON max_steps {n}");
+        }
+    }
+
     /// The CLI may read `file:PATH`, but a parse error names the place, not the text.
     #[test]
     fn file_spec_errors_do_not_echo_contents() {
