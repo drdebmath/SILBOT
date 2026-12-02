@@ -133,8 +133,9 @@ impl CellGrid {
         for oz in 0..self.size_z {
             for oy in 0..self.size_y {
                 for ox in 0..self.size_x {
-                    let old_idx =
-                        (oz as usize) * self.stride_z + (oy as usize) * self.stride_y + (ox as usize);
+                    let old_idx = (oz as usize) * self.stride_z
+                        + (oy as usize) * self.stride_y
+                        + (ox as usize);
                     let wx = self.min_x + ox;
                     let wy = self.min_y + oy;
                     let wz = self.min_z + oz;
@@ -169,12 +170,7 @@ impl CellGrid {
         let lx = x.wrapping_sub(self.min_x);
         let ly = y.wrapping_sub(self.min_y);
         let lz = z.wrapping_sub(self.min_z);
-        if lx < 0
-            || ly < 0
-            || lz < 0
-            || lx >= self.size_x
-            || ly >= self.size_y
-            || lz >= self.size_z
+        if lx < 0 || ly < 0 || lz < 0 || lx >= self.size_x || ly >= self.size_y || lz >= self.size_z
         {
             return None;
         }

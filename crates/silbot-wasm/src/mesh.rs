@@ -76,14 +76,7 @@ pub fn build_inverted_cone(radius: f32, height: f32, radial_segs: u16) -> MeshDa
 
         let base = (vertices.len() / 6) as u16;
         // Apex at bottom
-        vertices.extend_from_slice(&[
-            0.0,
-            -half_h,
-            0.0,
-            amid.cos() * nr,
-            ny,
-            amid.sin() * nr,
-        ]);
+        vertices.extend_from_slice(&[0.0, -half_h, 0.0, amid.cos() * nr, ny, amid.sin() * nr]);
         // Rim vertex 0
         vertices.extend_from_slice(&[
             a0.cos() * radius,

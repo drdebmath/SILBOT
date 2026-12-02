@@ -71,6 +71,14 @@ pub struct Agent {
     pub pending_beeps: u32,
     /// Partition-set bitmask of beeps received on the most recent circuit round (S#29).
     pub received_beeps: u32,
+    /// `PushOrder::Outward`: the node this particle expands toward once the particle
+    /// behind it is fully expanded toward it. Set when a push chain is planned.
+    pub planned: Option<GridPos>,
+    /// Whether the planned move is a fall (sets its speed).
+    pub planned_falling: bool,
+    /// `PushOrder::Outward`: the particle whose node this one expands into
+    /// (`u32::MAX` when none); an expanded particle holds until it has left.
+    pub waits_for: u32,
 }
 
 impl Agent {
@@ -106,7 +114,18 @@ impl Agent {
             outbox: [0; HCP_NEIGHBOR_COUNT],
             pending_beeps: 0,
             received_beeps: 0,
+            planned: None,
+            planned_falling: false,
+            waits_for: u32::MAX,
         }
+    }
+
+    /// Fully expanded and holding: `Expanding` with the phase complete, waiting for
+    /// its target node to be vacated (only under `PushOrder::Outward`).
+    #[inline]
+    #[must_use]
+    pub fn is_fully_expanded(&self) -> bool {
+        self.state == AgentState::Expanding && self.progress >= 1.0
     }
 
     #[inline]
@@ -138,12 +157,24 @@ impl Agent {
     /// signaling the simulator to hand off cell occupancy.
     #[inline]
     pub fn advance_phase(&mut self, dt: f64, agent_speed: f64) -> Option<GridPos> {
+        self.advance_phase_held(dt, agent_speed, false)
+    }
+
+    /// As [`Self::advance_phase`]; with `hold`, an `Expanding` agent whose phase completes
+    /// stays fully expanded (`progress == 1.0`) instead of handing off, because its target
+    /// node is still held by another particle (`PushOrder::Outward`).
+    #[inline]
+    pub fn advance_phase_held(&mut self, dt: f64, agent_speed: f64, hold: bool) -> Option<GridPos> {
         if matches!(self.state, AgentState::Contracted | AgentState::Solidified) {
             return None;
         }
         // Keep exact left-to-right f64 order from JS: deltaTime * AGENT_SPEED * speedMultiplier
         self.progress += (dt * agent_speed) * self.speed_multiplier;
         if self.progress < 1.0 {
+            return None;
+        }
+        if hold && self.state == AgentState::Expanding {
+            self.progress = 1.0;
             return None;
         }
         self.progress = 0.0;

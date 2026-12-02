@@ -57,7 +57,7 @@ pub fn pack_structure_instances(nodes: &[SolidNode]) -> Vec<f32> {
             n.world[0], n.world[1], n.world[2], // pos
             0.0, 0.0, 0.0, 1.0, // identity quat
             1.0, 1.0, 1.0, // unit scale
-            r, g, b, // color
+            r, g, b,   // color
             0.9, // structure roughness
             0.1, // structure metalness
         ]);
@@ -82,7 +82,7 @@ pub fn pack_structure_layers(nodes: &[SolidNode]) -> (Vec<f32>, Vec<f32>) {
             n.world[0], n.world[1], n.world[2], // pos
             0.0, 0.0, 0.0, 1.0, // identity quat
             1.0, 1.0, 1.0, // unit scale
-            r, g, b, // color
+            r, g, b,   // color
             0.9, // structure roughness
             0.1, // structure metalness
         ]);
@@ -115,7 +115,7 @@ pub fn pack_solidified_instances(positions: &[[f32; 3]], out: &mut Vec<f32>) {
             p[0], p[1], p[2], // pos
             0.0, 0.0, 0.0, 1.0, // identity quat
             1.0, 1.0, 1.0, // unit scale
-            r, g, b, // wall color
+            r, g, b,   // wall color
             0.9, // wall roughness
             0.1, // wall metalness
         ]);

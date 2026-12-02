@@ -22,7 +22,7 @@ pub use agent::{Agent, AgentPose, AgentState};
 pub use comm::{CircuitSummary, LocalNeighborView, PinConfigPolicy};
 pub use config::{
     AlgorithmMode, BlockConfig, CommunicationModel, ConnectivityPolicy, GridPos, MemoryModel,
-    OrientationModel, Preset, SchedulerMode, ShapePreset, SimConfig,
+    OrientationModel, Preset, PushOrder, SchedulerMode, ShapePreset, SimConfig,
 };
 pub use frame::{
     pack_cavity_markers, pack_solidified_instances, pack_structure_instances,
@@ -32,5 +32,5 @@ pub use lattice::{
     analyze_shape_holes, build_shape_cavity, hcp_neighbors, hcp_opposite_port, hcp_port_between,
     LocalFrame, ShapeAnalysis, HCP_NEIGHBOR_COUNT,
 };
-pub use sim::{AgentInspection, SimTelemetry, Simulator};
+pub use sim::{AgentInspection, RoundStats, SimTelemetry, Simulator};
 pub use structure::{SolidNode, SolidRole};

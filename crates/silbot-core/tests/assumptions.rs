@@ -204,7 +204,10 @@ fn s27_orientation_models_frames_and_sensing() {
                 assert_eq!(frame.yaw, 0, "{model:?} must preserve yaw == 0");
             }
             if expect_chi1 {
-                assert_eq!(frame.chirality, 1, "{model:?} must preserve chirality == +1");
+                assert_eq!(
+                    frame.chirality, 1,
+                    "{model:?} must preserve chirality == +1"
+                );
             }
             if expect_z1 {
                 assert_eq!(frame.z_sign, 1, "{model:?} must preserve z_sign == +1");
@@ -538,7 +541,11 @@ fn s30_memory_oblivious_and_constant_bits() {
     let ag = sim_c6.agent(c).unwrap();
     assert_eq!(ag.last_pos, None);
     assert!(ag.mem_state <= 0x3F);
-    assert_ne!(ag.mem_state & 0x0F, 0, "should record back-port in low 4 bits");
+    assert_ne!(
+        ag.mem_state & 0x0F,
+        0,
+        "should record back-port in low 4 bits"
+    );
 }
 
 #[test]
@@ -578,7 +585,10 @@ fn s30_randomized_algorithm_seeded_determinism_and_divergence() {
 
     let (r2_path, _) = run(999, AlgorithmMode::Randomized);
     assert_ne!(r1_path, r2_path, "different seeds should diverge");
-    assert_ne!(det_path, r1_path, "randomized should diverge from deterministic");
+    assert_ne!(
+        det_path, r1_path,
+        "randomized should diverge from deterministic"
+    );
 }
 
 #[test]

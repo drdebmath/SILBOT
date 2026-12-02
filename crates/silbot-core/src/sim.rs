@@ -17,7 +17,8 @@ use crate::comm::{
 };
 use crate::config::{
     AlgorithmMode, BlockConfig, CommunicationModel, ConnectivityPolicy, GridPos, MemoryModel,
-    OrientationModel, PinConfigPolicy, SchedulerMode, ShapePreset, SimConfig, CHANNEL_COLORS,
+    OrientationModel, PinConfigPolicy, PushOrder, SchedulerMode, ShapePreset, SimConfig,
+    CHANNEL_COLORS,
 };
 use crate::grid::{CellGrid, NO_AGENT};
 use crate::lattice::{
@@ -44,6 +45,26 @@ pub struct AgentInspection {
     pub frame: LocalFrame,
     pub mem_state: u16,
     pub received_beeps: u32,
+}
+
+/// One completed round of the continuous mode: what happened in it and the particle
+/// states when it ended. A round lasts [`Simulator::round_duration`], the time the
+/// slowest single action (an expansion or a contraction) takes, so every particle can
+/// be activated and finish one action within it. Reporting only: rounds never change
+/// the run. Adapted from sohilthakur11/SILBOT-xx (commit 113bd3a).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct RoundStats {
+    /// 1-based round number.
+    pub number: u64,
+    /// Particles that started an expansion during the round.
+    pub expanded: u64,
+    /// Particles that finished contracting into their new node during the round.
+    pub contracted: u64,
+    /// Active particles in the expanded state (expanding, holding or contracting)
+    /// and in the contracted state when the round ended.
+    pub expanded_now: usize,
+    pub contracted_now: usize,
 }
 
 /// Aggregated Mobility Matters assumption telemetry (S#26–S#31).
@@ -82,16 +103,15 @@ pub struct SimTelemetry {
     pub max_component_count: usize,
     pub disconnection_events: u64,
     pub connectivity_rejections: u64,
+    // Push chains and rounds (continuous mode; adapted from sohilthakur11/SILBOT-xx 113bd3a)
+    pub push_order: PushOrder,
+    pub round_number: u64,
+    pub last_round: RoundStats,
 }
 
 const DIAG_FALLS: [(i32, i32, i32); 4] = [(0, -1, 1), (0, -1, -1), (1, -1, 0), (-1, -1, 0)];
-const DOWN_MOVES: [(i32, i32, i32); 5] = [
-    (0, -1, 0),
-    (0, -1, 1),
-    (0, -1, -1),
-    (1, -1, 0),
-    (-1, -1, 0),
-];
+const DOWN_MOVES: [(i32, i32, i32); 5] =
+    [(0, -1, 0), (0, -1, 1), (0, -1, -1), (1, -1, 0), (-1, -1, 0)];
 const ALL_HORIZ_MOVES: [(i32, i32, i32); 4] = [(0, 0, 1), (0, 0, -1), (1, 0, 0), (-1, 0, 0)];
 
 #[derive(Clone, Copy, Debug)]
@@ -177,6 +197,14 @@ pub struct Simulator {
     max_component_count: usize,
     disconnection_events: u64,
     connectivity_rejections: u64,
+
+    // --- Push chains and rounds (adapted from sohilthakur11/SILBOT-xx 113bd3a) ---
+    push_order: PushOrder,
+    round_number: u64,
+    round_timer: f64,
+    round_expanded: u64,
+    round_contracted: u64,
+    last_round: RoundStats,
 }
 
 impl Simulator {
@@ -269,6 +297,13 @@ impl Simulator {
             max_component_count: 0,
             disconnection_events: 0,
             connectivity_rejections: 0,
+
+            push_order: config.push_order,
+            round_number: 0,
+            round_timer: 0.0,
+            round_expanded: 0,
+            round_contracted: 0,
+            last_round: RoundStats::default(),
         }
     }
 
@@ -476,6 +511,48 @@ impl Simulator {
         self.max_component_count
     }
 
+    #[must_use]
+    pub const fn push_order(&self) -> PushOrder {
+        self.push_order
+    }
+
+    /// Number of completed rounds (continuous mode; see [`RoundStats`]).
+    #[must_use]
+    pub const fn round_number(&self) -> u64 {
+        self.round_number
+    }
+
+    /// The most recently completed round (all zero before the first one ends).
+    #[must_use]
+    pub const fn last_round(&self) -> RoundStats {
+        self.last_round
+    }
+
+    /// Simulated seconds one round lasts: the slowest single action (an expansion or a
+    /// contraction), `1 / (agent_speed * min(fall_multiplier, move_multiplier))`.
+    #[must_use]
+    pub fn round_duration(&self) -> f64 {
+        1.0 / (self.agent_speed * self.fall_multiplier.min(self.move_multiplier))
+    }
+
+    /// Particles by state: contracted, expanding, holding fully expanded (waiting for
+    /// its target to be vacated), contracting, solidified.
+    #[must_use]
+    pub fn state_counts(&self) -> [usize; 5] {
+        let mut counts = [0; 5];
+        for agent in &self.agents {
+            let i = match agent.state {
+                AgentState::Contracted => 0,
+                AgentState::Expanding if agent.is_fully_expanded() => 2,
+                AgentState::Expanding => 1,
+                AgentState::Contracting => 3,
+                AgentState::Solidified => 4,
+            };
+            counts[i] += 1;
+        }
+        counts
+    }
+
     /// Returns a complete telemetry snapshot covering S#26–S#31.
     #[must_use]
     pub fn telemetry(&self) -> SimTelemetry {
@@ -508,6 +585,9 @@ impl Simulator {
             max_component_count,
             disconnection_events: self.disconnection_events,
             connectivity_rejections: self.connectivity_rejections,
+            push_order: self.push_order,
+            round_number: self.round_number,
+            last_round: self.last_round,
         }
     }
 
@@ -777,7 +857,7 @@ impl Simulator {
         let mut best: Option<(bool, i32, u32)> = None;
         for &id in &self.active_ids {
             let a = &self.agents[id as usize];
-            if !a.is_idle() {
+            if !a.is_idle() || a.planned.is_some() {
                 continue;
             }
             if !self.check_trapped(id) {
@@ -833,8 +913,9 @@ impl Simulator {
             self.solidify_queue.push_back(id);
         }
         if added > 0 {
-            self.logs
-                .push(format!("Force solidify queued for {added} active agent(s)."));
+            self.logs.push(format!(
+                "Force solidify queued for {added} active agent(s)."
+            ));
         }
         added
     }
@@ -909,10 +990,10 @@ impl Simulator {
         }
 
         let cavity_empty = self.grid.cavity_count() == 0;
-        let all_funnels_blocked = !self.funnels.is_empty()
-            && self.funnels.iter().all(|&f| self.is_funnel_blocked(f));
-        let all_active_trapped = !self.active_ids.is_empty()
-            && self.active_ids.iter().all(|&id| self.check_trapped(id));
+        let all_funnels_blocked =
+            !self.funnels.is_empty() && self.funnels.iter().all(|&f| self.is_funnel_blocked(f));
+        let all_active_trapped =
+            !self.active_ids.is_empty() && self.active_ids.iter().all(|&id| self.check_trapped(id));
 
         if (cavity_empty || (all_funnels_blocked && all_active_trapped))
             && !self.active_ids.is_empty()
@@ -968,10 +1049,7 @@ impl Simulator {
         after <= before
     }
 
-    fn count_particle_components_override(
-        &self,
-        moved: Option<(u32, GridPos, GridPos)>,
-    ) -> usize {
+    fn count_particle_components_override(&self, moved: Option<(u32, GridPos, GridPos)>) -> usize {
         if self.active_ids.is_empty() {
             return 0;
         }
@@ -999,7 +1077,8 @@ impl Simulator {
                 if let Some((mid, _old_p, new_p)) = moved {
                     if u == mid {
                         probe_positions[0] = new_p;
-                    } else if agent.state == AgentState::Expanding && agent.target_pos() != agent.pos()
+                    } else if agent.state == AgentState::Expanding
+                        && agent.target_pos() != agent.pos()
                     {
                         probe_positions[1] = agent.target_pos();
                         probe_len = 2;
@@ -1146,7 +1225,11 @@ impl Simulator {
                             a.pref_dir_x = -a.pref_dir_x;
                         }
                         MemoryModel::ConstantBits(bits) => {
-                            let toggle_bit = if bits.clamp(1, 16) >= 5 { 1u16 << 4 } else { 1u16 };
+                            let toggle_bit = if bits.clamp(1, 16) >= 5 {
+                                1u16 << 4
+                            } else {
+                                1u16
+                            };
                             a.mem_state = (a.mem_state ^ toggle_bit) & mask;
                         }
                         MemoryModel::Oblivious => {}
@@ -1304,11 +1387,23 @@ impl Simulator {
             MemoryModel::ConstantBits(bits) => {
                 let b = bits.clamp(1, 16);
                 if b >= 6 {
-                    let px = if (agent.mem_state & (1 << 4)) != 0 { -1 } else { 1 };
-                    let pz = if (agent.mem_state & (1 << 5)) != 0 { -1 } else { 1 };
+                    let px = if (agent.mem_state & (1 << 4)) != 0 {
+                        -1
+                    } else {
+                        1
+                    };
+                    let pz = if (agent.mem_state & (1 << 5)) != 0 {
+                        -1
+                    } else {
+                        1
+                    };
                     (px, pz)
                 } else if b == 5 {
-                    let px = if (agent.mem_state & (1 << 4)) != 0 { -1 } else { 1 };
+                    let px = if (agent.mem_state & (1 << 4)) != 0 {
+                        -1
+                    } else {
+                        1
+                    };
                     (px, 1)
                 } else if b >= 2 {
                     let px = if (agent.mem_state & 1) != 0 { -1 } else { 1 };
@@ -1344,16 +1439,39 @@ impl Simulator {
             return false;
         }
         if matches!(self.connectivity, ConnectivityPolicy::Connected)
-            && !self.move_preserves_connectivity(agent_id, GridPos::new(target_x, target_y, target_z))
+            && !self
+                .move_preserves_connectivity(agent_id, GridPos::new(target_x, target_y, target_z))
         {
             self.connectivity_rejections += 1;
             return false;
         }
+        self.start_expansion(
+            agent_id,
+            GridPos::new(target_x, target_y, target_z),
+            is_falling,
+            NO_AGENT,
+        );
+        true
+    }
+
+    /// The state change of an expansion, without the checks of `begin_expansion`.
+    /// `waits_for` is the particle whose node `target` is (`PushOrder::Outward`).
+    fn start_expansion(
+        &mut self,
+        agent_id: u32,
+        target: GridPos,
+        is_falling: bool,
+        waits_for: u32,
+    ) {
+        let (target_x, target_y, target_z) = (target.x, target.y, target.z);
         let old_pos = self.agents[agent_id as usize].pos();
-        let new_pos = GridPos::new(target_x, target_y, target_z);
+        let new_pos = target;
         self.record_move_memory(agent_id, old_pos, new_pos, is_falling);
+        self.round_expanded += 1;
 
         let agent = &mut self.agents[agent_id as usize];
+        agent.planned = None;
+        agent.waits_for = waits_for;
         agent.state = AgentState::Expanding;
         agent.prev_x = agent.x;
         agent.prev_y = agent.y;
@@ -1367,8 +1485,8 @@ impl Simulator {
         } else {
             self.move_multiplier
         };
-        self.grid.set_occupant(target_x, target_y, target_z, agent_id);
-        true
+        self.grid
+            .set_occupant(target_x, target_y, target_z, agent_id);
     }
 
     /// Injects one particle at `funnel_node`, triggering a recursive push chain if occupied
@@ -1400,13 +1518,137 @@ impl Simulator {
         }
 
         if let Some(agent_id) = self.create_agent_at(funnel_node.x, feed_y, funnel_node.z) {
-            self.begin_expansion(agent_id, funnel_node.x, spawn_y, funnel_node.z, false, true);
+            let started =
+                self.begin_expansion(agent_id, funnel_node.x, spawn_y, funnel_node.z, false, true);
+            if started && matches!(self.push_order, PushOrder::Outward) {
+                // The new particle is expanded toward the mouth: it holds there until
+                // the pushed particle has left the mouth.
+                self.agents[agent_id as usize].waits_for = blocking;
+            }
         }
     }
 
     fn trigger_push(&mut self, agent_id: u32) -> bool {
         self.grid.begin_visit();
+        if matches!(self.push_order, PushOrder::Outward) {
+            return self.trigger_push_outward(agent_id);
+        }
         self.trigger_push_inner(agent_id)
+    }
+
+    /// `PushOrder::Outward`: find the whole chain first, then start it from the pushed
+    /// end only. Every other particle on the chain remembers its move (`planned`) and
+    /// expands when the particle behind it is fully expanded toward it
+    /// (`start_pointed_expansions`), so the expansion wave travels outward from the
+    /// funnel; contractions then run back from the free end, because an expanded
+    /// particle holds until its target node is vacated.
+    fn trigger_push_outward(&mut self, agent_id: u32) -> bool {
+        let mut chain: Vec<(u32, MoveTarget)> = Vec::new();
+        if !self.plan_push_chain(agent_id, &mut chain) {
+            return false;
+        }
+        // chain[0] moves into the free cell; chain[n - 1] is `agent_id`.
+        let n = chain.len();
+        if n == 1 {
+            let (id, t) = chain[0];
+            return self.begin_expansion(id, t.x, t.y, t.z, t.is_falling, false);
+        }
+        for (i, &(id, t)) in chain.iter().enumerate().take(n - 1) {
+            let agent = &mut self.agents[id as usize];
+            agent.planned = Some(t.pos());
+            agent.planned_falling = t.is_falling;
+            agent.waits_for = if i == 0 { NO_AGENT } else { chain[i - 1].0 };
+        }
+        // Keep the free cell at the end of the chain reserved.
+        let (end_id, end) = chain[0];
+        self.grid.set_occupant(end.x, end.y, end.z, end_id);
+        let (id, t) = chain[n - 1];
+        self.start_expansion(id, t.pos(), t.is_falling, chain[n - 2].0);
+        true
+    }
+
+    /// Depth-first search along each particle's chosen move for a route through idle
+    /// particles to a free cell, without starting any move. On success `chain` holds
+    /// (particle, move) from the free end back to `agent_id`. A particle with no move
+    /// that cannot move further is solidified, as in `trigger_push_inner`.
+    fn plan_push_chain(&mut self, agent_id: u32, chain: &mut Vec<(u32, MoveTarget)>) -> bool {
+        let agent = self.agents[agent_id as usize];
+        if !agent.is_idle() || agent.planned.is_some() {
+            return false;
+        }
+        if !self.grid.mark_visited(agent.x, agent.y, agent.z) {
+            return false;
+        }
+        let target = if self.uses_legacy_move_rules() {
+            self.find_move_target(&agent)
+        } else {
+            self.select_move_target(agent_id, false)
+        };
+        let Some(target) = target else {
+            if !self.can_move_further_for_agent(&agent) {
+                self.make_solid(agent_id, true);
+            }
+            return false;
+        };
+        if self.grid.is_wall(target.x, target.y, target.z) {
+            return false;
+        }
+        let blocking = self.grid.occupant(target.x, target.y, target.z);
+        if blocking != NO_AGENT && blocking != agent_id && !self.plan_push_chain(blocking, chain) {
+            return false;
+        }
+        chain.push((agent_id, target));
+        true
+    }
+
+    /// `PushOrder::Outward`: a planned particle starts expanding once the particle
+    /// behind it is fully expanded toward its node.
+    fn start_pointed_expansions(&mut self) {
+        for idx in 0..self.active_ids.len() {
+            let behind = self.agents[self.active_ids[idx] as usize];
+            if !behind.is_fully_expanded() || behind.waits_for == NO_AGENT {
+                continue;
+            }
+            let ahead_id = behind.waits_for;
+            let ahead = self.agents[ahead_id as usize];
+            let Some(target) = ahead.planned else {
+                continue;
+            };
+            if ahead.is_idle() && ahead.pos() == behind.target_pos() {
+                self.start_expansion(ahead_id, target, ahead.planned_falling, ahead.waits_for);
+            }
+        }
+    }
+
+    /// `PushOrder::Outward`: an expanding particle holds at full expansion while the
+    /// particle it expands into has not left its target node yet.
+    fn must_hold(&self, agent: &Agent) -> bool {
+        if agent.state != AgentState::Expanding || agent.waits_for == NO_AGENT {
+            return false;
+        }
+        let ahead = &self.agents[agent.waits_for as usize];
+        ahead.state != AgentState::Solidified && ahead.pos() == agent.target_pos()
+    }
+
+    /// Closes the current round (see [`RoundStats`]).
+    fn finish_round(&mut self) {
+        self.round_number += 1;
+        let mut stats = RoundStats {
+            number: self.round_number,
+            expanded: self.round_expanded,
+            contracted: self.round_contracted,
+            ..RoundStats::default()
+        };
+        for &id in &self.active_ids {
+            if self.agents[id as usize].is_idle() {
+                stats.contracted_now += 1;
+            } else {
+                stats.expanded_now += 1;
+            }
+        }
+        self.last_round = stats;
+        self.round_expanded = 0;
+        self.round_contracted = 0;
     }
 
     fn trigger_push_inner(&mut self, agent_id: u32) -> bool {
@@ -1529,7 +1771,11 @@ impl Simulator {
 
     /// General move selection honoring `OrientationModel`, `MemoryModel`, `AlgorithmMode`,
     /// `CommunicationModel`, and `ConnectivityPolicy`.
-    fn select_move_target(&mut self, agent_id: u32, require_unoccupied: bool) -> Option<MoveTarget> {
+    fn select_move_target(
+        &mut self,
+        agent_id: u32,
+        require_unoccupied: bool,
+    ) -> Option<MoveTarget> {
         let agent = self.agents[agent_id as usize];
         let in_cavity = self.grid.is_cavity(agent.x, agent.y, agent.z);
 
@@ -1864,7 +2110,10 @@ impl Simulator {
         }
 
         for (dx, dy, dz) in DOWN_MOVES {
-            if self.grid.is_cavity(agent.x + dx, agent.y + dy, agent.z + dz) {
+            if self
+                .grid
+                .is_cavity(agent.x + dx, agent.y + dy, agent.z + dz)
+            {
                 return true;
             }
         }
@@ -1893,7 +2142,10 @@ impl Simulator {
                 return true;
             }
             for (dx, dy, dz) in DOWN_MOVES {
-                if self.grid.is_cavity(agent.x + dx, agent.y + dy, agent.z + dz) {
+                if self
+                    .grid
+                    .is_cavity(agent.x + dx, agent.y + dy, agent.z + dz)
+                {
                     return true;
                 }
             }
@@ -1945,8 +2197,7 @@ impl Simulator {
             }
         }
 
-        self.solidified_world
-            .push(grid_to_world(x, y, z).to_f32());
+        self.solidified_world.push(grid_to_world(x, y, z).to_f32());
         self.solidified_count += 1;
 
         if self.solidified_count.is_multiple_of(10) {
@@ -2082,7 +2333,10 @@ impl Simulator {
                 // Phase 1: Simultaneous Look & Compute on frozen round-start snapshot.
                 for &id in &ids {
                     if let Some(target) = self.select_move_target(id, true) {
-                        proposals.entry(target.pos()).or_default().push((id, target));
+                        proposals
+                            .entry(target.pos())
+                            .or_default()
+                            .push((id, target));
                     } else if self.should_solidify_discrete(id) {
                         to_solidify.push(id);
                     }
@@ -2223,13 +2477,26 @@ impl Simulator {
         }
 
         if matches!(self.scheduler, SchedulerMode::Continuous) {
+            // Rounds are only counted while something can happen.
+            let round_running = !self.active_ids.is_empty()
+                && (self.is_auto_filling
+                    || self
+                        .active_ids
+                        .iter()
+                        .any(|&id| !self.agents[id as usize].is_idle()));
+            let outward = matches!(self.push_order, PushOrder::Outward);
             // Single-pass in-place compaction: zero heap allocations, exact creation order.
             let mut write = 0;
             let len = self.active_ids.len();
             let speed = self.agent_speed;
             for read in 0..len {
                 let id = self.active_ids[read];
-                let handed_off = self.agents[id as usize].advance_phase(dt, speed);
+                let hold = outward && self.must_hold(&self.agents[id as usize]);
+                let was_contracting = self.agents[id as usize].state == AgentState::Contracting;
+                let handed_off = self.agents[id as usize].advance_phase_held(dt, speed, hold);
+                if was_contracting && self.agents[id as usize].state == AgentState::Contracted {
+                    self.round_contracted += 1;
+                }
                 if let Some(old) = handed_off {
                     self.grid.clear_occupant_if(old.x, old.y, old.z, id);
                     let a = &self.agents[id as usize];
@@ -2238,7 +2505,7 @@ impl Simulator {
 
                 let should_solidify = {
                     let a = &self.agents[id as usize];
-                    a.is_idle() && !self.can_move_further_for_agent(a)
+                    a.is_idle() && a.planned.is_none() && !self.can_move_further_for_agent(a)
                 };
                 if should_solidify {
                     self.make_solid(id, false);
@@ -2248,6 +2515,18 @@ impl Simulator {
                 }
             }
             self.active_ids.truncate(write);
+            if outward {
+                self.start_pointed_expansions();
+            }
+            if round_running {
+                self.round_timer += dt;
+                let duration = self.round_duration();
+                // Small tolerance so a frame of exactly one round closes it.
+                while self.round_timer >= duration - 1e-9 {
+                    self.round_timer = (self.round_timer - duration).max(0.0);
+                    self.finish_round();
+                }
+            }
         } else {
             let _ = self.step_discrete();
         }
@@ -2286,3 +2565,7 @@ impl Simulator {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "push_wave_tests.rs"]
+mod push_wave_tests;

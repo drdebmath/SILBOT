@@ -9,8 +9,8 @@ mod planar;
 use serde::{Deserialize, Serialize};
 use silbot_core::{
     AlgorithmMode, BlockConfig, CommunicationModel, ConnectivityPolicy, GridPos, MemoryModel,
-    OrientationModel, PinConfigPolicy, SchedulerMode, ShapePreset, SimConfig, SimTelemetry,
-    Simulator,
+    OrientationModel, PinConfigPolicy, PushOrder, SchedulerMode, ShapePreset, SimConfig,
+    SimTelemetry, Simulator,
 };
 use std::collections::HashSet;
 use std::io::Read;
@@ -53,6 +53,7 @@ struct RunRequest {
     algorithm: Option<AlgorithmMode>,
     shape: Option<ShapePreset>,
     connectivity: Option<ConnectivityPolicy>,
+    push_order: Option<PushOrder>,
     /// Planar paper model instead of the 3D cavity: `{"spec": "ring6", "algo": "chle",
     /// "sched": "async", "seed": 1, ...}` (see `planar::run_json`). The 3D fields are ignored.
     planar: Option<serde_json::Value>,
@@ -204,6 +205,7 @@ fn run_headless(path: Option<&str>) -> Result<(), String> {
         algorithm: req.algorithm.unwrap_or(defaults.algorithm),
         shape: req.shape.unwrap_or(defaults.shape),
         connectivity: req.connectivity.unwrap_or(defaults.connectivity),
+        push_order: req.push_order.unwrap_or(defaults.push_order),
     };
     let mut sim = Simulator::new(&sim_cfg);
 

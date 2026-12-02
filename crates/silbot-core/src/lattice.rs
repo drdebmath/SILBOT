@@ -88,11 +88,7 @@ pub const fn hcp_neighbors(pos: GridPos) -> [GridPos; HCP_NEIGHBOR_COUNT] {
     let y_odd = y.rem_euclid(2) != 0;
     let z_odd = z.rem_euclid(2) != 0;
 
-    let (ne_dx, nw_dx, sw_dx, se_dx) = if y_odd {
-        (1, 0, 0, 1)
-    } else {
-        (0, -1, -1, 0)
-    };
+    let (ne_dx, nw_dx, sw_dx, se_dx) = if y_odd { (1, 0, 0, 1) } else { (0, -1, -1, 0) };
 
     let (z0_dx, z1_dx, z2_dx, z2_dy) = if z_odd {
         (0, 1, if y_odd { 1 } else { 0 }, 1)
@@ -318,8 +314,7 @@ pub fn is_cavity(block: BlockConfig, x: i32, y: i32, z: i32) -> bool {
     let dx = (f64::from(x) - profile.center_x).abs();
     let dy = f64::from(y) - profile.center_y;
     let in_sphere = libm::sqrt(dx * dx + dy * dy) < profile.radius;
-    let in_shaft =
-        f64::from(y) > profile.center_y && dx < profile.radius + 0.5 && y < block.height;
+    let in_shaft = f64::from(y) > profile.center_y && dx < profile.radius + 0.5 && y < block.height;
     in_sphere || in_shaft
 }
 
@@ -519,7 +514,13 @@ pub fn analyze_shape_holes(cavity_cells: &[GridPos]) -> ShapeAnalysis {
                         let nx = cx + dx;
                         let ny = cy + dy;
                         let nz = cz + dz;
-                        if nx < min_x || nx > max_x || ny < min_y || ny > max_y || nz < min_z || nz > max_z {
+                        if nx < min_x
+                            || nx > max_x
+                            || ny < min_y
+                            || ny > max_y
+                            || nz < min_z
+                            || nz > max_z
+                        {
                             continue;
                         }
                         let ni = idx_of(nx, ny, nz);

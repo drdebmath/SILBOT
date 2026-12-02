@@ -1,0 +1,256 @@
+//! `PushOrder::Outward` and round reporting, adapted from the 3D tests of
+//! sohilthakur11/SILBOT-xx (commit 113bd3a, `simulator.rs`). Their engine has
+//! separate `Waiting` / `FinishingExpansion` states; here "fully expanded toward
+//! a node" is an `Expanding` agent holding at `progress == 1.0`.
+
+use super::{Simulator, NO_AGENT};
+use crate::agent::AgentState;
+use crate::config::{GridPos, PushOrder, SimConfig};
+
+fn column_sim(cells: &[[i32; 3]], push_order: PushOrder) -> Simulator {
+    Simulator::new(&SimConfig {
+        seed: 1,
+        cavity_cells: Some(cells.to_vec()),
+        push_order,
+        ..SimConfig::default()
+    })
+}
+
+fn has_left(a: AgentState) -> bool {
+    matches!(a, AgentState::Contracted | AgentState::Solidified)
+}
+
+/// A vertical column x = 5, z = 5 with cells y = 1..=4 and three particles at
+/// y = 4, 3, 2: pushing the top one moves the chain down by one node.
+#[test]
+fn expansion_wave_starts_at_the_pushed_particle() {
+    let cells = [[5, 1, 5], [5, 2, 5], [5, 3, 5], [5, 4, 5]];
+    let mut sim = column_sim(&cells, PushOrder::Outward);
+    let first = sim.spawn_agent_at(GridPos::new(5, 4, 5)).unwrap();
+    let second = sim.spawn_agent_at(GridPos::new(5, 3, 5)).unwrap();
+    let third = sim.spawn_agent_at(GridPos::new(5, 2, 5)).unwrap();
+    let ids = [first, second, third];
+
+    assert!(sim.trigger_push(first));
+    // Only the pushed particle expands; the others wait to be pointed.
+    let a = |sim: &Simulator, i: usize| sim.agents[ids[i] as usize];
+    assert_eq!(a(&sim, 0).state, AgentState::Expanding);
+    assert_eq!(a(&sim, 0).target_pos(), GridPos::new(5, 3, 5));
+    assert_eq!(a(&sim, 1).state, AgentState::Contracted);
+    assert_eq!(a(&sim, 1).planned, Some(GridPos::new(5, 2, 5)));
+    assert_eq!(a(&sim, 2).state, AgentState::Contracted);
+    assert_eq!(a(&sim, 2).planned, Some(GridPos::new(5, 1, 5)));
+    assert_eq!(
+        sim.grid.occupant(5, 1, 5),
+        third,
+        "free end not reserved for the last particle"
+    );
+
+    // Record the update at which each particle starts expanding / arrives.
+    let mut started = [Some(0), None, None];
+    let mut arrived: [Option<usize>; 3] = [None; 3];
+    for step in 1..200 {
+        sim.update(0.05);
+        for i in 0..3 {
+            let now = a(&sim, i);
+            if started[i].is_none() && now.state == AgentState::Expanding {
+                // Nobody expands unless the particle behind is fully expanded toward it.
+                let behind = a(&sim, i - 1);
+                assert!(behind.is_fully_expanded(), "step {step}: particle {i}");
+                assert_eq!(behind.target_pos(), now.pos());
+                started[i] = Some(step);
+            }
+            if arrived[i].is_none() && started[i].is_some() && has_left(now.state) {
+                arrived[i] = Some(step);
+            }
+        }
+        assert_no_shared_node(&sim);
+    }
+    // Expansions run outward from the pushed particle...
+    assert!(
+        started[0] < started[1] && started[1] < started[2],
+        "{started:?}"
+    );
+    // ...and contractions run back from the free end.
+    assert!(arrived[2].is_some());
+    assert!(
+        arrived[2] < arrived[1] && arrived[1] < arrived[0],
+        "{arrived:?}"
+    );
+    assert_eq!(a(&sim, 0).pos(), GridPos::new(5, 3, 5));
+    assert_eq!(a(&sim, 1).pos(), GridPos::new(5, 2, 5));
+    assert_eq!(a(&sim, 2).pos(), GridPos::new(5, 1, 5));
+}
+
+/// The same column under the default order: the deepest particle starts at once
+/// with nothing expanded toward it, and the push fails at the top (JS parity).
+#[test]
+fn simultaneous_order_is_unchanged() {
+    let cells = [[5, 1, 5], [5, 2, 5], [5, 3, 5], [5, 4, 5]];
+    let mut sim = column_sim(&cells, PushOrder::Simultaneous);
+    let first = sim.spawn_agent_at(GridPos::new(5, 4, 5)).unwrap();
+    sim.spawn_agent_at(GridPos::new(5, 3, 5)).unwrap();
+    let third = sim.spawn_agent_at(GridPos::new(5, 2, 5)).unwrap();
+    assert!(!sim.trigger_push(first));
+    assert_eq!(sim.agents[first as usize].state, AgentState::Contracted);
+    assert_eq!(sim.agents[third as usize].state, AgentState::Expanding);
+    assert!(sim.agents.iter().all(|a| a.planned.is_none()));
+}
+
+#[test]
+fn blocked_push_chain_does_not_start_partial_expansions() {
+    let cells = [[5, 1, 5], [5, 2, 5], [5, 3, 5]];
+    let mut sim = column_sim(&cells, PushOrder::Outward);
+    let first = sim.spawn_agent_at(GridPos::new(5, 3, 5)).unwrap();
+    sim.spawn_agent_at(GridPos::new(5, 2, 5)).unwrap();
+    sim.spawn_agent_at(GridPos::new(5, 1, 5)).unwrap();
+
+    assert!(!sim.trigger_push(first));
+    // The bottom particle has nowhere to go and solidifies (as in the default
+    // order); nobody expands and nothing stays planned.
+    assert!(sim
+        .agents
+        .iter()
+        .all(|a| a.state != AgentState::Expanding && a.planned.is_none()));
+}
+
+/// No two live particles ever stand on the same node.
+fn assert_no_shared_node(sim: &Simulator) {
+    let mut seen: Vec<GridPos> = sim
+        .active_agents()
+        .filter(|a| a.state != AgentState::Solidified)
+        .map(crate::agent::Agent::pos)
+        .collect();
+    let n = seen.len();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), n, "two particles on one node");
+}
+
+/// Across a whole fill, a particle may only start expanding if it is at the
+/// funnel (the new particle, or the one in the mouth) or another particle is
+/// expanded toward its node. The fill uses the cavity and funnel of
+/// `fixtures/small_cavity_fill.json`: the JS-parity engine does not complete a
+/// fill of the default tunnel (the recorded `default_5000` run has no particle
+/// solidified), in either push order.
+#[test]
+fn no_particle_expands_without_being_pointed() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/small_cavity_fill.json")).unwrap();
+    let config = &fixture["config"];
+    let cells: Vec<[i32; 3]> = serde_json::from_value(config["cavity_cells"].clone()).unwrap();
+    let funnel: [i32; 3] = serde_json::from_value(config["funnels"][0].clone()).unwrap();
+    let mut sim = Simulator::new(&SimConfig {
+        seed: 99,
+        cavity_cells: Some(cells),
+        push_order: PushOrder::Outward,
+        auto_complete: true,
+        ..SimConfig::default()
+    });
+    let funnel = GridPos::new(funnel[0], funnel[1], funnel[2]);
+    assert!(sim.place_funnel_at_node(funnel));
+    let mouth = GridPos::new(funnel.x, funnel.y + 1, funnel.z);
+    let feed = GridPos::new(funnel.x, funnel.y + 2, funnel.z);
+    sim.toggle_auto_fill(true);
+
+    let mut was_expanding: Vec<bool> = Vec::new();
+    let (mut checked, mut chained) = (0, 0);
+    for _ in 0..20_000 {
+        sim.update(0.1);
+        was_expanding.resize(sim.agents.len(), false);
+        for (id, a) in sim.agents.iter().enumerate() {
+            let now = a.state == AgentState::Expanding;
+            if now && !was_expanding[id] {
+                if a.pos() != mouth && a.pos() != feed {
+                    let pointed = sim.agents.iter().enumerate().any(|(j, b)| {
+                        j != id && b.state == AgentState::Expanding && b.target_pos() == a.pos()
+                    });
+                    assert!(pointed, "agent {id} expanded from {:?} unpushed", a.pos());
+                    checked += 1;
+                }
+                if a.waits_for != NO_AGENT {
+                    chained += 1;
+                }
+            }
+            was_expanding[id] = now;
+        }
+        assert_no_shared_node(&sim);
+        if sim.is_complete() {
+            break;
+        }
+    }
+    assert!(sim.is_complete(), "never finished");
+    assert!(checked > 20, "only {checked} pushed expansions seen");
+    assert!(chained > 0, "no push chain longer than one particle");
+    assert_eq!(sim.remaining_cavity_cells(), 0);
+    assert!(sim.round_number() > 0);
+}
+
+#[test]
+fn round_status_counts_expansions_and_contractions() {
+    let cells = [[5, 1, 5], [5, 2, 5], [5, 3, 5]];
+    let mut sim = Simulator::new(&SimConfig {
+        seed: 1,
+        cavity_cells: Some(cells.to_vec()),
+        fall_multiplier: 1.2,
+        move_multiplier: 1.2,
+        ..SimConfig::default()
+    });
+    let id = sim.spawn_agent_at(GridPos::new(5, 3, 5)).unwrap();
+    assert!(sim.begin_expansion(id, 5, 2, 5, true, false));
+
+    // One round is the time one action takes (plus a hair: 1/1.44 * 1.2 * 1.2
+    // rounds to just below 1.0 in f64).
+    let round = sim.round_duration() * (1.0 + 1e-9);
+    sim.update(round);
+    let r = sim.last_round();
+    assert_eq!(sim.round_number(), 1);
+    assert_eq!((r.number, r.expanded, r.contracted), (1, 1, 0));
+    assert_eq!((r.expanded_now, r.contracted_now), (1, 0));
+    assert_eq!(sim.state_counts(), [0, 0, 0, 1, 0]);
+
+    sim.update(round);
+    let r = sim.last_round();
+    assert_eq!((r.number, r.expanded, r.contracted), (2, 0, 1));
+    assert_eq!((r.expanded_now, r.contracted_now), (0, 1));
+    assert_eq!(sim.state_counts(), [1, 0, 0, 0, 0]);
+
+    // Nothing left to do: rounds stop being counted.
+    sim.update(round);
+    assert_eq!(sim.round_number(), 2);
+    assert_eq!(sim.agents[id as usize].pos(), GridPos::new(5, 2, 5));
+}
+
+/// A frame longer than a round closes every round it covers. (Unlike the fork,
+/// our engine does not split frames into sub-steps: that would change the
+/// recorded JS runs, so a particle still advances at most one phase per frame.)
+#[test]
+fn long_frames_close_every_round() {
+    let cells = [[5, 1, 5], [5, 2, 5], [5, 3, 5]];
+    let mut sim = column_sim(&cells, PushOrder::Simultaneous);
+    let id = sim.spawn_agent_at(GridPos::new(5, 3, 5)).unwrap();
+    assert!(sim.begin_expansion(id, 5, 2, 5, false, false));
+    sim.update(2.0 * sim.round_duration());
+    assert_eq!(sim.round_number(), 2);
+    assert_eq!(sim.last_round().number, 2);
+}
+
+/// A held agent keeps `progress == 1.0` and hands off on the first update after
+/// the hold is released.
+#[test]
+fn hold_keeps_an_expanding_agent_fully_expanded() {
+    let mut a = crate::agent::Agent::new(0, 2, 0, 0, 1, 1);
+    a.state = AgentState::Expanding;
+    a.target_y = 1;
+    a.speed_multiplier = 1.0;
+    assert_eq!(a.advance_phase_held(2.0, 1.0, true), None);
+    assert!(a.is_fully_expanded());
+    assert_eq!(a.advance_phase_held(2.0, 1.0, true), None);
+    assert_eq!(a.progress.to_bits(), 1.0f64.to_bits());
+    assert_eq!(
+        a.advance_phase_held(0.1, 1.0, false),
+        Some(GridPos::new(0, 2, 0))
+    );
+    assert_eq!(a.state, AgentState::Contracting);
+    assert_eq!(a.waits_for, NO_AGENT);
+}

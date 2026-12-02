@@ -148,10 +148,8 @@ impl Mat4 {
             let b2 = b[col * 4 + 2];
             let b3 = b[col * 4 + 3];
             for row in 0..4 {
-                out[col * 4 + row] = a[row] * b0
-                    + a[4 + row] * b1
-                    + a[8 + row] * b2
-                    + a[12 + row] * b3;
+                out[col * 4 + row] =
+                    a[row] * b0 + a[4 + row] * b1 + a[8 + row] * b2 + a[12 + row] * b3;
             }
         }
         Self { m: out }

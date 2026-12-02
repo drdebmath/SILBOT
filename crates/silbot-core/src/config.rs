@@ -249,6 +249,24 @@ pub enum ConnectivityPolicy {
     MayDisconnect,
 }
 
+/// Order in which a continuous-mode push chain starts moving. Adapted from
+/// sohilthakur11/SILBOT-xx (commit 113bd3a).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum PushOrder {
+    /// The original JS behaviour, kept for the parity fixtures: the push recurses
+    /// along the chain and each particle with a free target starts at once, so a
+    /// particle in the middle of a chain can expand with nothing expanded toward it.
+    #[default]
+    Simultaneous,
+    /// The route is searched first (nothing moves yet); then only the pushed
+    /// particle expands, and each next particle expands once the particle behind it
+    /// is fully expanded toward its node. An expanded particle holds until its target
+    /// node is vacated, so contractions run back from the free end.
+    Outward,
+}
+
 /// Configuration for creating a `Simulator`.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -297,6 +315,9 @@ pub struct SimConfig {
     // --- S#31: Shape & Connectivity axes ---
     pub shape: ShapePreset,
     pub connectivity: ConnectivityPolicy,
+
+    // --- Push chains (continuous mode; adapted from sohilthakur11/SILBOT-xx 113bd3a) ---
+    pub push_order: PushOrder,
 }
 
 impl Default for SimConfig {
@@ -322,6 +343,7 @@ impl Default for SimConfig {
             algorithm: AlgorithmMode::Deterministic,
             shape: ShapePreset::DefaultTunnel,
             connectivity: ConnectivityPolicy::Unchecked,
+            push_order: PushOrder::Simultaneous,
         }
     }
 }
@@ -339,6 +361,7 @@ impl SimConfig {
             && matches!(self.algorithm, AlgorithmMode::Deterministic)
             && matches!(self.shape, ShapePreset::DefaultTunnel)
             && matches!(self.connectivity, ConnectivityPolicy::Unchecked)
+            && matches!(self.push_order, PushOrder::Simultaneous)
     }
 }
 

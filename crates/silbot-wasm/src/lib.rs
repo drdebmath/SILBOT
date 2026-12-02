@@ -17,8 +17,8 @@ pub use app::SilbotApp;
 use serde::{Deserialize, Serialize};
 use silbot_core::{
     AlgorithmMode, BlockConfig, CommunicationModel, ConnectivityPolicy, GridPos, MemoryModel,
-    OrientationModel, PinConfigPolicy, SchedulerMode, ShapePreset, SimConfig, SimTelemetry,
-    Simulator,
+    OrientationModel, PinConfigPolicy, PushOrder, SchedulerMode, ShapePreset, SimConfig,
+    SimTelemetry, Simulator,
 };
 use std::collections::HashSet;
 use wasm_bindgen::prelude::*;
@@ -74,6 +74,7 @@ struct HeadlessRequest {
     algorithm: Option<AlgorithmMode>,
     shape: Option<ShapePreset>,
     connectivity: Option<ConnectivityPolicy>,
+    push_order: Option<PushOrder>,
 }
 
 #[derive(Deserialize)]
@@ -183,6 +184,7 @@ pub fn run_headless_json(config_json: &str) -> Result<String, JsError> {
         algorithm: req.algorithm.unwrap_or(defaults.algorithm),
         shape: req.shape.unwrap_or(defaults.shape),
         connectivity: req.connectivity.unwrap_or(defaults.connectivity),
+        push_order: req.push_order.unwrap_or(defaults.push_order),
     };
     let mut sim = Simulator::new(&sim_cfg);
 

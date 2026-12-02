@@ -7,8 +7,8 @@
 //!   with deterministic union-find connected-pin components and synchronous circuit beeps.
 
 use crate::agent::Agent;
-pub use crate::config::PinConfigPolicy;
 use crate::config::GridPos;
+pub use crate::config::PinConfigPolicy;
 use crate::grid::{CellGrid, NO_AGENT};
 use crate::lattice::{hcp_neighbors, hcp_opposite_port, HCP_NEIGHBOR_COUNT};
 use std::collections::BTreeMap;
@@ -47,7 +47,10 @@ pub struct CircuitStepOutcome {
 /// Senses the 12 HCP neighbours of `agent` in the agent's local port order (`0..12`).
 #[must_use]
 #[allow(clippy::cast_possible_truncation)]
-pub fn sense_agent_neighbors(grid: &CellGrid, agent: &Agent) -> [LocalNeighborView; HCP_NEIGHBOR_COUNT] {
+pub fn sense_agent_neighbors(
+    grid: &CellGrid,
+    agent: &Agent,
+) -> [LocalNeighborView; HCP_NEIGHBOR_COUNT] {
     let global_nbrs = hcp_neighbors(agent.pos());
     let mut out = [LocalNeighborView {
         local_port: 0,
@@ -79,11 +82,7 @@ pub fn sense_agent_neighbors(grid: &CellGrid, agent: &Agent) -> [LocalNeighborVi
 /// Exchanges 12-neighbour local port flags across all bonded active particles,
 /// respecting both sender and receiver `LocalFrame` port mappings.
 /// Returns the number of neighbor messages delivered this round.
-pub fn exchange_local_messages(
-    grid: &CellGrid,
-    agents: &mut [Agent],
-    active_ids: &[u32],
-) -> u64 {
+pub fn exchange_local_messages(grid: &CellGrid, agents: &mut [Agent], active_ids: &[u32]) -> u64 {
     // Stage incoming buffers so delivery is simultaneous and order-independent.
     let mut next_inboxes: Vec<(u32, [u8; HCP_NEIGHBOR_COUNT])> =
         Vec::with_capacity(active_ids.len());

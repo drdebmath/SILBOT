@@ -69,6 +69,11 @@ Under default assumptions (`OrientationModel::Full`, `AlgorithmMode::Determinist
 - Move target priority: straight down `(0, -1, 0)` -> diagonal falls `[(0,-1,1), (0,-1,-1), (1,-1,0), (-1,-1,0)]` -> top-layer trench guiding (`y >= height - 2`) -> horizontal cavity moves `[(0,0,prefZ), (0,0,-prefZ), (prefX,0,0), (-prefX,0,0)]` excluding `last_pos`.
 - An idle agent with `!can_move_further` solidifies: removes itself from cavity, marks the cell as wall, clears occupancy, increments `solidified_count`, and logs a milestone every 10 solidifications.
 
+### Push order and rounds (opt-in; adapted from sohilthakur11/SILBOT-xx `113bd3a`)
+- `push_order = "simultaneous"` (default): the JS behaviour above. The push recurses along the chain and every particle with a free target starts at once, so a particle in the middle of a chain can expand with nothing expanded toward it, and the upper part of the chain waits for the next injection.
+- `push_order = "outward"`: `trigger_push` first plans the chain along each particle's chosen move (`plan_push_chain`, no move starts; a dead-end particle that cannot move further solidifies, as before) and reserves the free cell at its end. Only the pushed particle expands; every other particle on the chain keeps its move in `Agent::planned` and starts expanding once the particle behind it is fully expanded toward its node (`start_pointed_expansions`). An `Expanding` particle whose target node is still held by the particle it pushes holds at `progress == 1.0` (`Agent::waits_for`, `advance_phase_held`), so contractions run back from the free end and no two particles ever stand on one node. The injected particle also holds until the pushed one has left the mouth. Continuous mode only; the connectivity guard is not applied to the planned links of a chain.
+- Rounds (reporting only, both orders): in continuous mode a round lasts `round_duration() = 1 / (agent_speed * min(fall_multiplier, move_multiplier))`, the slowest single action, so every particle can finish one action within it. Rounds are counted while particles are active and either auto-fill is on or a particle is moving. `RoundStats` holds the particles that started an expansion and that finished contracting in the round, and the expanded / contracted particles when it ended; `state_counts()` gives contracted, expanding, holding, contracting, solidified. A frame longer than a round closes every round it covers; a particle still advances at most one phase per `update` (frames are not split, to keep the recorded runs).
+
 ### PR #2 Mechanics (S#26, opt-in)
 - `check_trapped(agent_id)`: BFS push-closure deadlock check returning `true` iff an idle particle cannot reach any empty candidate cell or actively moving particle.
 - `scan_for_stranded_agent()`: scans active particles for trapped idle agents and solidifies at most one per `trapped_scan_interval` (deepest cavity particle first). Enabled by `detect_trapped = true`.
@@ -102,13 +107,14 @@ All fields on `SimConfig` use `#[serde(default)]` and default to parity-preservi
 | `algorithm` | `"deterministic"`, `"randomized"` | `"deterministic"` | S#30 rule & tie-break selection |
 | `shape` | `"default_tunnel"`, `"simply_connected_box"`, `"hollow_ring"`, `"multi_chamber_holes"` | `"default_tunnel"` | S#31 target cavity topology |
 | `connectivity` | `"unchecked"`, `"connected"`, `"may_disconnect"` (`"may-disconnect"`) | `"unchecked"` | S#31 particle-graph connectivity policy |
+| `push_order` | `"simultaneous"`, `"outward"` | `"simultaneous"` | Push-chain start order (section 4; from sohilthakur11/SILBOT-xx) |
 
 ### Headless CLI / WASM Extra Request Fields
 - `include_telemetry: Option<bool>`: forces emission of `telemetry` even under default assumptions.
 - `force_solidify_at_step: Option<usize>`: invokes `force_solidify_all()` on the specified step.
 - `remove_funnels_at_step: Option<usize>`: invokes `remove_funnels()` on the specified step.
 
-When all S#26–S#31 fields are at their defaults (and `include_telemetry`, `force_solidify_at_step`, `remove_funnels_at_step` are omitted), `telemetry` is omitted from the JSON output so all 6 parity fixtures stay bit-for-bit identical.
+When all S#26–S#31 fields and `push_order` are at their defaults (and `include_telemetry`, `force_solidify_at_step`, `remove_funnels_at_step` are omitted), `telemetry` is omitted from the JSON output so all 6 parity fixtures stay bit-for-bit identical.
 
 ## 6. Telemetry Schema (`SimTelemetry`)
 
@@ -120,8 +126,13 @@ Returned by `Simulator::telemetry()` and included as `telemetry` in CLI/WASM JSO
 - **S#29:** `communication`, `local_messages_delivered`, `circuit_count`, `circuit_beeps_sent`, `circuit_beeps_received`.
 - **S#30:** `memory`, `algorithm`, `random_decisions`.
 - **S#31:** `shape`, `hole_count`, `hole_cell_count`, `hole_boundary_count`, `is_simply_connected`, `connectivity`, `component_count`, `max_component_count`, `disconnection_events`, `connectivity_rejections`.
+- **Push order and rounds:** `push_order`, `round_number`, `last_round` (`number`, `expanded`, `contracted`, `expanded_now`, `contracted_now`).
 
 ## 7. GPU Instance Layout (`frame.rs`)
 
 Each sphere and funnel instance packs into 15 `f32` values (60 bytes):
 `[pos.x, pos.y, pos.z, quat.x, quat.y, quat.z, quat.w, scale.x, scale.y, scale.z, r, g, b, roughness, metalness]`.
+
+## 8. The planar paper model (`planar/`)
+
+A separate model, not part of the 3D simulator: the SILBOT model of D'Angelo, D'Emidio, Das, Navarra and Prencipe (AAMAS 2020) on the triangular lattice, with Algorithms LESC and CHLE, adapted from sohilthakur11/SILBOT-xx. It has its own seeded generator (`planar::rng`, SplitMix64, as in the fork) so the recorded runs of `docs/chle.md` reproduce exactly. See `docs/chle.md` for the model, the rule-to-code map, the CLI and the known deviations from Theorem 5.1.
