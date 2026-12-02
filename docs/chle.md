@@ -304,7 +304,9 @@ how many particles expanded and contracted in each. Tests in
 (a solidified chain member cancels its chain; rounds never stall a run).
 Differences from the fork's 3D engine: a particle follows the one move its
 rule chooses (the fork searches the candidates with backtracking), under the
-connected policy each planned link is checked again when it starts, a
+connected policy each planned link is checked again when it starts (against
+a component count over the cells particles physically hold, which also
+corrects the count on `main`: `docs/core-schema.md`, "Connectivity"), a
 solidified chain member cancels the rest of its chain, a frame is not split into
 sub-steps (that would change the recorded runs), and the whole-fill test uses
 the cavity of `fixtures/small_cavity_fill.json`, because the default tunnel

@@ -1024,14 +1024,20 @@ impl Simulator {
     // S#31: Connectivity analysis & move guard
     // -------------------------------------------------------------------------
 
-    /// Counts connected components in the active particle HCP contact graph.
+    /// Counts connected components in the contact graph of the active particles: two
+    /// particles touch when a cell one physically holds equals or is an HCP neighbour of
+    /// a cell the other holds. A particle holds its node and, while expanding, the node
+    /// it expands into; a cell only reserved for a planned move is not held
+    /// (`docs/core-schema.md`, "Connectivity").
     #[must_use]
     pub fn count_particle_components(&self) -> usize {
         self.count_particle_components_override(None)
     }
 
     /// Returns `true` if moving `agent_id` to `target` does not increase the number of
-    /// connected components in the active particle HCP contact graph.
+    /// connected components of the contact graph ([`Self::count_particle_components`]).
+    /// After the move the agent holds only `target`; everyone else stays as now, so a
+    /// particle still on `target` (one being pushed) touches it there.
     #[must_use]
     pub fn move_preserves_connectivity(&self, agent_id: u32, target: GridPos) -> bool {
         if self.active_ids.len() <= 1 {
@@ -1049,6 +1055,40 @@ impl Simulator {
         after <= before
     }
 
+    /// The cells particle `id` physically holds: its node, and while it expands (or holds
+    /// fully expanded) the node it expands into. A cell that is only reserved for a
+    /// planned move (`PushOrder::Outward`) is not held. `moved` is a hypothetical move of
+    /// `(agent, from, to)`: that agent holds only `to`.
+    fn held_cells(&self, id: u32, moved: Option<(u32, GridPos, GridPos)>) -> ([GridPos; 2], usize) {
+        if let Some((mid, _, new_p)) = moved {
+            if id == mid {
+                return ([new_p; 2], 1);
+            }
+        }
+        let a = &self.agents[id as usize];
+        let pos = a.pos();
+        if a.state == AgentState::Expanding && a.target_pos() != pos {
+            ([pos, a.target_pos()], 2)
+        } else {
+            ([pos; 2], 1)
+        }
+    }
+
+    fn holds_cell(&self, id: u32, cell: GridPos, moved: Option<(u32, GridPos, GridPos)>) -> bool {
+        if self.agents[id as usize].state == AgentState::Solidified {
+            return false;
+        }
+        let (cells, n) = self.held_cells(id, moved);
+        cells[..n].contains(&cell)
+    }
+
+    /// Components of the contact graph of the active particles: two particles touch when
+    /// a cell one holds equals or is an HCP neighbour of a cell the other holds
+    /// ([`Self::held_cells`]). The grid's occupant of a cell is not always a holder (a
+    /// reserved free cell, or the node of a pushed particle that shows the particle
+    /// expanding into it), so each look-up is checked against what the occupant holds,
+    /// and held cells the grid does not show are listed apart (`hidden`, usually empty).
+    /// The count is the same as a search over held cells alone (`push_wave_tests`).
     fn count_particle_components_override(&self, moved: Option<(u32, GridPos, GridPos)>) -> usize {
         if self.active_ids.is_empty() {
             return 0;
@@ -1057,10 +1097,17 @@ impl Simulator {
             return 1;
         }
 
-        // Union-find over the adjacencies each particle sees from its own nodes. An
-        // edge counts when either end sees the other: under `PushOrder::Outward` the
-        // node of a particle that is being pushed shows the particle expanding into it,
-        // so only the pushed particle's own look-ups find its neighbours.
+        let mut hidden: Vec<(GridPos, u32)> = Vec::new();
+        for &u in &self.active_ids {
+            let (cells, n) = self.held_cells(u, moved);
+            for &c in &cells[..n] {
+                let occ = self.grid.occupant(c.x, c.y, c.z);
+                if occ == NO_AGENT || !self.holds_cell(occ, c, moved) {
+                    hidden.push((c, u));
+                }
+            }
+        }
+
         let mut parent: Vec<u32> = (0..self.agents.len() as u32).collect();
         fn root(parent: &mut [u32], mut x: u32) -> u32 {
             while parent[x as usize] != x {
@@ -1070,55 +1117,25 @@ impl Simulator {
             }
             x
         }
+        fn join(parent: &mut [u32], u: u32, v: u32) {
+            let (a, b) = (root(parent, u), root(parent, v));
+            if a != b {
+                parent[a.max(b) as usize] = a.min(b);
+            }
+        }
 
         for &u in &self.active_ids {
-            let agent = &self.agents[u as usize];
-            let mut probe_positions = [agent.pos(); 2];
-            let mut probe_len = 1usize;
-
-            if let Some((mid, _old_p, new_p)) = moved {
-                if u == mid {
-                    probe_positions[0] = new_p;
-                } else if agent.state == AgentState::Expanding && agent.target_pos() != agent.pos()
-                {
-                    probe_positions[1] = agent.target_pos();
-                    probe_len = 2;
-                }
-            } else if agent.state == AgentState::Expanding && agent.target_pos() != agent.pos() {
-                probe_positions[1] = agent.target_pos();
-                probe_len = 2;
-            }
-
-            for &p in &probe_positions[..probe_len] {
-                for npos in hcp_neighbors(p) {
-                    let nbr_id = if let Some((mid, old_p, new_p)) = moved {
-                        if npos == new_p {
-                            Some(mid)
-                        } else if npos == old_p {
-                            None
-                        } else {
-                            let occ = self.grid.occupant(npos.x, npos.y, npos.z);
-                            if occ != NO_AGENT && occ != mid {
-                                Some(occ)
-                            } else {
-                                None
-                            }
-                        }
-                    } else {
-                        let occ = self.grid.occupant(npos.x, npos.y, npos.z);
-                        if occ != NO_AGENT {
-                            Some(occ)
-                        } else {
-                            None
-                        }
-                    };
-
-                    if let Some(v) = nbr_id {
-                        if v != u && self.agents[v as usize].state != AgentState::Solidified {
-                            let (a, b) = (root(&mut parent, u), root(&mut parent, v));
-                            if a != b {
-                                parent[a.max(b) as usize] = a.min(b);
-                            }
+            let (cells, n) = self.held_cells(u, moved);
+            for &c in &cells[..n] {
+                let nbrs = hcp_neighbors(c);
+                for q in core::iter::once(c).chain(nbrs) {
+                    let occ = self.grid.occupant(q.x, q.y, q.z);
+                    if occ != NO_AGENT && occ != u && self.holds_cell(occ, q, moved) {
+                        join(&mut parent, u, occ);
+                    }
+                    for &(hc, h) in &hidden {
+                        if hc == q && h != u {
+                            join(&mut parent, u, h);
                         }
                     }
                 }
@@ -2736,3 +2753,7 @@ impl Simulator {
 #[cfg(test)]
 #[path = "push_wave_tests.rs"]
 mod push_wave_tests;
+
+#[cfg(test)]
+#[path = "contact_graph_tests.rs"]
+mod contact_graph_tests;

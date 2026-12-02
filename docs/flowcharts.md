@@ -138,7 +138,7 @@ flowchart TD
 | Count the components | A split of the particle system is recorded as a disconnection event. |
 | Tick done | The page draws a frame; the command-line tool calls update again until its step count is reached. |
 
-`update` — [`crates/silbot-core/src/sim.rs:2622`](../crates/silbot-core/src/sim.rs#L2622)
+`update` — [`crates/silbot-core/src/sim.rs:2639`](../crates/silbot-core/src/sim.rs#L2639)
 
 ```rust
 /// Advances the simulation by `dt` seconds.
@@ -246,7 +246,7 @@ pub fn update(&mut self, dt: f64) {
 }
 ```
 
-`inject_particle` — [`crates/silbot-core/src/sim.rs:1499`](../crates/silbot-core/src/sim.rs#L1499)
+`inject_particle` — [`crates/silbot-core/src/sim.rs:1516`](../crates/silbot-core/src/sim.rs#L1516)
 
 ```rust
 /// Injects one particle at `funnel_node`, triggering a recursive push chain if occupied
@@ -289,7 +289,7 @@ pub fn inject_particle(&mut self, funnel_node: GridPos) {
 }
 ```
 
-`run_auto_communication_round` — [`crates/silbot-core/src/sim.rs:1185`](../crates/silbot-core/src/sim.rs#L1185)
+`run_auto_communication_round` — [`crates/silbot-core/src/sim.rs:1202`](../crates/silbot-core/src/sim.rs#L1202)
 
 ```rust
 /// Populates default status flags / congestion beeps for autonomous runs, then exchanges
@@ -357,7 +357,7 @@ fn run_auto_communication_round(&mut self) {
 }
 ```
 
-`step_discrete` — [`crates/silbot-core/src/sim.rs:2461`](../crates/silbot-core/src/sim.rs#L2461)
+`step_discrete` — [`crates/silbot-core/src/sim.rs:2478`](../crates/silbot-core/src/sim.rs#L2478)
 
 ```rust
 /// Executes a single discrete scheduler round (returns the number of particle activations).
@@ -530,7 +530,7 @@ pub fn advance_phase(&mut self, dt: f64, agent_speed: f64) -> Option<GridPos> {
 }
 ```
 
-`can_move_further_for_agent` — [`crates/silbot-core/src/sim.rs:2286`](../crates/silbot-core/src/sim.rs#L2286)
+`can_move_further_for_agent` — [`crates/silbot-core/src/sim.rs:2303`](../crates/silbot-core/src/sim.rs#L2303)
 
 ```rust
 #[inline]
@@ -573,7 +573,7 @@ fn can_move_further_for_agent(&self, agent: &Agent) -> bool {
 }
 ```
 
-`make_solid` — [`crates/silbot-core/src/sim.rs:2325`](../crates/silbot-core/src/sim.rs#L2325)
+`make_solid` — [`crates/silbot-core/src/sim.rs:2342`](../crates/silbot-core/src/sim.rs#L2342)
 
 ```rust
 fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
@@ -749,7 +749,7 @@ pub fn check_simulation_complete(&mut self) -> bool {
 }
 ```
 
-`refresh_connectivity_telemetry` — [`crates/silbot-core/src/sim.rs:1140`](../crates/silbot-core/src/sim.rs#L1140)
+`refresh_connectivity_telemetry` — [`crates/silbot-core/src/sim.rs:1157`](../crates/silbot-core/src/sim.rs#L1157)
 
 ```rust
 fn refresh_connectivity_telemetry(&mut self, record_event: bool) {
@@ -830,7 +830,7 @@ flowchart TD
 | Drawn stretched | For the picture only: a sphere stretched between the two cells while expanding, squeezed into the target while contracting. |
 | Solidified: part of the wall | Its cell stops being cavity and becomes wall. The particle never moves again. |
 
-`create_agent_at` — [`crates/silbot-core/src/sim.rs:1278`](../crates/silbot-core/src/sim.rs#L1278)
+`create_agent_at` — [`crates/silbot-core/src/sim.rs:1295`](../crates/silbot-core/src/sim.rs#L1295)
 
 ```rust
 #[allow(clippy::cast_possible_truncation)]
@@ -887,7 +887,7 @@ fn create_agent_at(&mut self, x: i32, y: i32, z: i32) -> Option<u32> {
 }
 ```
 
-`can_move_further_for_agent` — [`crates/silbot-core/src/sim.rs:2286`](../crates/silbot-core/src/sim.rs#L2286)
+`can_move_further_for_agent` — [`crates/silbot-core/src/sim.rs:2303`](../crates/silbot-core/src/sim.rs#L2303)
 
 ```rust
 #[inline]
@@ -930,7 +930,7 @@ fn can_move_further_for_agent(&self, agent: &Agent) -> bool {
 }
 ```
 
-`begin_expansion` — [`crates/silbot-core/src/sim.rs:1427`](../crates/silbot-core/src/sim.rs#L1427)
+`begin_expansion` — [`crates/silbot-core/src/sim.rs:1444`](../crates/silbot-core/src/sim.rs#L1444)
 
 ```rust
 fn begin_expansion(
@@ -1014,7 +1014,7 @@ pub fn render_pose(&self) -> AgentPose {
 }
 ```
 
-`make_solid` — [`crates/silbot-core/src/sim.rs:2325`](../crates/silbot-core/src/sim.rs#L2325)
+`make_solid` — [`crates/silbot-core/src/sim.rs:2342`](../crates/silbot-core/src/sim.rs#L2342)
 
 ```rust
 fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
@@ -1153,7 +1153,7 @@ flowchart TD
 | Begin to expand into it | The cell is reserved and the particle starts its move (chart 2). The push succeeded at this link. |
 | Create the new particle above the mouth | Back at the funnel: the mouth is being vacated, so the new particle is created one cell above it and expands down into it. |
 
-`inject_particle` — [`crates/silbot-core/src/sim.rs:1499`](../crates/silbot-core/src/sim.rs#L1499)
+`inject_particle` — [`crates/silbot-core/src/sim.rs:1516`](../crates/silbot-core/src/sim.rs#L1516)
 
 ```rust
 /// Injects one particle at `funnel_node`, triggering a recursive push chain if occupied
@@ -1196,7 +1196,7 @@ pub fn inject_particle(&mut self, funnel_node: GridPos) {
 }
 ```
 
-`create_agent_at` — [`crates/silbot-core/src/sim.rs:1278`](../crates/silbot-core/src/sim.rs#L1278)
+`create_agent_at` — [`crates/silbot-core/src/sim.rs:1295`](../crates/silbot-core/src/sim.rs#L1295)
 
 ```rust
 #[allow(clippy::cast_possible_truncation)]
@@ -1253,7 +1253,7 @@ fn create_agent_at(&mut self, x: i32, y: i32, z: i32) -> Option<u32> {
 }
 ```
 
-`trigger_push` — [`crates/silbot-core/src/sim.rs:1538`](../crates/silbot-core/src/sim.rs#L1538)
+`trigger_push` — [`crates/silbot-core/src/sim.rs:1555`](../crates/silbot-core/src/sim.rs#L1555)
 
 ```rust
 fn trigger_push(&mut self, agent_id: u32) -> bool {
@@ -1265,7 +1265,7 @@ fn trigger_push(&mut self, agent_id: u32) -> bool {
 }
 ```
 
-`trigger_push_inner` — [`crates/silbot-core/src/sim.rs:1808`](../crates/silbot-core/src/sim.rs#L1808)
+`trigger_push_inner` — [`crates/silbot-core/src/sim.rs:1825`](../crates/silbot-core/src/sim.rs#L1825)
 
 ```rust
 fn trigger_push_inner(&mut self, agent_id: u32) -> bool {
@@ -1312,7 +1312,7 @@ fn trigger_push_inner(&mut self, agent_id: u32) -> bool {
 }
 ```
 
-`find_move_target` — [`crates/silbot-core/src/sim.rs:1851`](../crates/silbot-core/src/sim.rs#L1851)
+`find_move_target` — [`crates/silbot-core/src/sim.rs:1868`](../crates/silbot-core/src/sim.rs#L1868)
 
 ```rust
 /// Exact legacy move target selection (100% parity for default `SimConfig`).
@@ -1391,7 +1391,7 @@ fn find_move_target(&self, agent: &Agent) -> Option<MoveTarget> {
 }
 ```
 
-`make_solid` — [`crates/silbot-core/src/sim.rs:2325`](../crates/silbot-core/src/sim.rs#L2325)
+`make_solid` — [`crates/silbot-core/src/sim.rs:2342`](../crates/silbot-core/src/sim.rs#L2342)
 
 ```rust
 fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
@@ -1443,7 +1443,7 @@ fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
 }
 ```
 
-`begin_expansion` — [`crates/silbot-core/src/sim.rs:1427`](../crates/silbot-core/src/sim.rs#L1427)
+`begin_expansion` — [`crates/silbot-core/src/sim.rs:1444`](../crates/silbot-core/src/sim.rs#L1444)
 
 ```rust
 fn begin_expansion(
@@ -1563,7 +1563,7 @@ flowchart TD
 | Crawl sideways | It moves one cell sideways, at the sideways speed. |
 | No move | The particle stays. If no cell of the rule is cavity at all, it will solidify (chart 5). |
 
-`find_move_target` — [`crates/silbot-core/src/sim.rs:1851`](../crates/silbot-core/src/sim.rs#L1851)
+`find_move_target` — [`crates/silbot-core/src/sim.rs:1868`](../crates/silbot-core/src/sim.rs#L1868)
 
 ```rust
 /// Exact legacy move target selection (100% parity for default `SimConfig`).
@@ -1719,7 +1719,7 @@ flowchart TD
 | Solidify them one by one | One particle per interval, so the end of the run is visible. |
 | Run complete | Set once the queue is empty. The page shows Run ended. |
 
-`update` — [`crates/silbot-core/src/sim.rs:2622`](../crates/silbot-core/src/sim.rs#L2622)
+`update` — [`crates/silbot-core/src/sim.rs:2639`](../crates/silbot-core/src/sim.rs#L2639)
 
 ```rust
 /// Advances the simulation by `dt` seconds.
@@ -1827,7 +1827,7 @@ pub fn update(&mut self, dt: f64) {
 }
 ```
 
-`can_move_further_for_agent` — [`crates/silbot-core/src/sim.rs:2286`](../crates/silbot-core/src/sim.rs#L2286)
+`can_move_further_for_agent` — [`crates/silbot-core/src/sim.rs:2303`](../crates/silbot-core/src/sim.rs#L2303)
 
 ```rust
 #[inline]
@@ -1870,7 +1870,7 @@ fn can_move_further_for_agent(&self, agent: &Agent) -> bool {
 }
 ```
 
-`make_solid` — [`crates/silbot-core/src/sim.rs:2325`](../crates/silbot-core/src/sim.rs#L2325)
+`make_solid` — [`crates/silbot-core/src/sim.rs:2342`](../crates/silbot-core/src/sim.rs#L2342)
 
 ```rust
 fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
@@ -2251,7 +2251,7 @@ flowchart TD
 | Solidify | The particle becomes wall (chart 5). |
 | Round counted | The round and its activations are added to the telemetry the status panel shows. |
 
-`step_discrete` — [`crates/silbot-core/src/sim.rs:2461`](../crates/silbot-core/src/sim.rs#L2461)
+`step_discrete` — [`crates/silbot-core/src/sim.rs:2478`](../crates/silbot-core/src/sim.rs#L2478)
 
 ```rust
 /// Executes a single discrete scheduler round (returns the number of particle activations).
@@ -2412,7 +2412,7 @@ pub fn step_discrete(&mut self) -> u64 {
 }
 ```
 
-`select_fair_async_subset` — [`crates/silbot-core/src/sim.rs:2421`](../crates/silbot-core/src/sim.rs#L2421)
+`select_fair_async_subset` — [`crates/silbot-core/src/sim.rs:2438`](../crates/silbot-core/src/sim.rs#L2438)
 
 ```rust
 fn select_fair_async_subset(&mut self) -> Vec<u32> {
@@ -2456,7 +2456,7 @@ fn select_fair_async_subset(&mut self) -> Vec<u32> {
 }
 ```
 
-`select_move_target` — [`crates/silbot-core/src/sim.rs:1926`](../crates/silbot-core/src/sim.rs#L1926)
+`select_move_target` — [`crates/silbot-core/src/sim.rs:1943`](../crates/silbot-core/src/sim.rs#L1943)
 
 ```rust
 /// General move selection honoring `OrientationModel`, `MemoryModel`, `AlgorithmMode`,
@@ -2702,7 +2702,7 @@ fn select_move_target(
 }
 ```
 
-`commit_discrete_move` — [`crates/silbot-core/src/sim.rs:2377`](../crates/silbot-core/src/sim.rs#L2377)
+`commit_discrete_move` — [`crates/silbot-core/src/sim.rs:2394`](../crates/silbot-core/src/sim.rs#L2394)
 
 ```rust
 fn commit_discrete_move(&mut self, agent_id: u32, target: MoveTarget) {
@@ -2734,7 +2734,7 @@ fn commit_discrete_move(&mut self, agent_id: u32, target: MoveTarget) {
 }
 ```
 
-`should_solidify_discrete` — [`crates/silbot-core/src/sim.rs:2405`](../crates/silbot-core/src/sim.rs#L2405)
+`should_solidify_discrete` — [`crates/silbot-core/src/sim.rs:2422`](../crates/silbot-core/src/sim.rs#L2422)
 
 ```rust
 #[inline]
@@ -2746,7 +2746,7 @@ fn should_solidify_discrete(&self, agent_id: u32) -> bool {
 }
 ```
 
-`make_solid` — [`crates/silbot-core/src/sim.rs:2325`](../crates/silbot-core/src/sim.rs#L2325)
+`make_solid` — [`crates/silbot-core/src/sim.rs:2342`](../crates/silbot-core/src/sim.rs#L2342)
 
 ```rust
 fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {

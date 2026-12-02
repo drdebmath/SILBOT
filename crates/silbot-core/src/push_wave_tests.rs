@@ -527,9 +527,9 @@ fn delayed_links_are_revalidated_under_connected_policy() {
 /// it, so the component count (a search over grid look-ups) could not reach it
 /// and reported an outward chain as disconnected; that also made the start-time
 /// link check above compare against an inflated count. Components are now
-/// counted with union-find over what each particle sees, so a four-particle
-/// outward wave stays one component, while the simultaneous order, which really
-/// splits the column, is still reported.
+/// counted over the cells particles physically hold (`contact_graph_tests.rs`),
+/// so a four-particle outward wave stays one component, while the simultaneous
+/// order, which really splits the column, is still reported.
 #[test]
 fn outward_chain_is_not_reported_as_disconnected() {
     use crate::config::ConnectivityPolicy;
