@@ -1,5 +1,10 @@
 //! `silbot run [config.json]` — deterministic headless simulation (reads stdin JSON when omitted).
 //! `silbot bench [--steps N] [--dt D] [--seed S]` — measure throughput on this machine.
+//! `silbot presets | show SPEC | run SPEC [options] | sweep SPEC` — the planar paper model
+//! (LESC / CHLE, see `planar.rs` and `docs/chle.md`). `run` with no argument, or with the
+//! path of an existing file, is the 3D JSON runner above; any other argument is a planar SPEC.
+
+mod planar;
 
 use serde::{Deserialize, Serialize};
 use silbot_core::{
@@ -9,6 +14,7 @@ use silbot_core::{
 };
 use std::collections::HashSet;
 use std::io::Read;
+use std::process::ExitCode;
 use std::time::Instant;
 
 #[derive(Deserialize, Default)]
@@ -47,6 +53,9 @@ struct RunRequest {
     algorithm: Option<AlgorithmMode>,
     shape: Option<ShapePreset>,
     connectivity: Option<ConnectivityPolicy>,
+    /// Planar paper model instead of the 3D cavity: `{"spec": "ring6", "algo": "chle",
+    /// "sched": "async", "seed": 1, ...}` (see `planar::run_json`). The 3D fields are ignored.
+    planar: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -106,17 +115,34 @@ struct RunResult {
     telemetry: Option<SimTelemetry>,
 }
 
-fn main() {
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let res = match args.first().map(String::as_str) {
         None => run_headless(None),
-        Some("run") => run_headless(args.get(1).map(String::as_str)),
+        Some("run") if is_3d_run(&args[1..]) => run_headless(args.get(1).map(String::as_str)),
+        Some("run" | "presets" | "show" | "sweep") => return planar::main(&args),
+        Some("planar") => return planar::main(&args[1..]),
         Some("bench") => run_bench(&args[1..]),
-        _ => Err("usage: silbot [run [config.json]] | silbot bench [--steps N] [--dt D] [--seed S]".to_owned()),
+        _ => Err(format!(
+            "usage: silbot [run [config.json]] | silbot bench [--steps N] [--dt D] [--seed S]\n\nplanar paper model (LESC / CHLE):\n{}",
+            planar::USAGE
+        )),
     };
     if let Err(err) = res {
         eprintln!("{err}");
-        std::process::exit(2);
+        return ExitCode::from(2);
+    }
+    ExitCode::SUCCESS
+}
+
+/// `run` keeps its 3D JSON contract: no argument (JSON on stdin) or the path
+/// of an existing file. Anything else (a preset, `random:...`, `file:...`,
+/// coordinates, or flags) is a planar run.
+fn is_3d_run(rest: &[String]) -> bool {
+    match rest {
+        [] => true,
+        [path] => std::path::Path::new(path).is_file(),
+        _ => false,
     }
 }
 
@@ -138,6 +164,10 @@ fn run_headless(path: Option<&str>) -> Result<(), String> {
     } else {
         serde_json::from_str(trimmed).map_err(|e| format!("invalid JSON config: {e}"))?
     };
+    if let Some(planar_req) = &req.planar {
+        println!("{}", planar::run_json(planar_req)?);
+        return Ok(());
+    }
 
     let seed = req.seed.unwrap_or(42);
     let steps = req.steps.unwrap_or(500).clamp(1, 200_000);

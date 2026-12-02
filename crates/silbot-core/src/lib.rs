@@ -2,6 +2,10 @@
 //!
 //! No I/O, no DOM, no threads, no `HashMap` iteration order, and no `unsafe`.
 //! Native and WebAssembly builds produce bit-identical runs for the same seed and config.
+//!
+//! [`planar`] is a separate model: the planar SILBOT paper model of D'Angelo et al.
+//! (AAMAS 2020) with Algorithms LESC and CHLE. The 3D cavity simulator ([`sim`]) does
+//! NOT implement CHLE.
 
 pub mod agent;
 pub mod comm;
@@ -9,6 +13,7 @@ pub mod config;
 pub mod frame;
 pub mod grid;
 pub mod lattice;
+pub mod planar;
 pub mod rng;
 pub mod sim;
 pub mod structure;
