@@ -118,5 +118,5 @@ body:has(#turn_caption:not([hidden])) #log_panel { display: none; }
 }
 
 /* ------------------------------------------------------------------ embed */
-body.embed #toolbar > :is(#autofill, #inject, #toggle_log) { display: none; }
+body.embed #toolbar > :is(#autofill, #inject, #toggle_log, #planar_link) { display: none; }
 body.embed :is(#view_panel, #view_cube) { display: none !important; }

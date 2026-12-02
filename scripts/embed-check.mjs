@@ -205,9 +205,12 @@ await shot("embed-tunnel-desktop");
 const ui = await js(`(() => {
   const d = ${tunnel}.document, shown = (id) => { const e = d.getElementById(id); return !!e && getComputedStyle(e).display !== "none" && !e.hidden; };
   return { play: shown("play") && shown("reset") && shown("playback"),
-    others: ["algorithm", "step_event", "step_time", "autofill", "inject", "toggle_settings", "toggle_log", "docs_link", "settings", "view_panel", "hud", "tools", "view_cube", "legend", "inspector", "log_panel"].filter(shown),
+    others: ["algorithm", "step_event", "step_time", "autofill", "inject", "toggle_settings", "toggle_log", "docs_link", "planar_link", "settings", "view_panel", "hud", "tools", "view_cube", "legend", "inspector", "log_panel"].filter(shown),
+    // Every link a reader can see or reach, except the one to the full page.
+    links: [...d.querySelectorAll("a[href]")].filter((a) => a.id !== "embed_open" && a.getClientRects().length > 0 && getComputedStyle(a).visibility !== "hidden").map((a) => a.id || a.getAttribute("href")),
     open: d.getElementById("embed_open")?.href ?? "" }; })()`);
 check("embed: only play/pause, reset and the speed menu show by default", ui.play && ui.others.length === 0, JSON.stringify(ui));
+check("embed: no visible link but 'Open in simulator' (no 'How it works', no 'Planar CHLE')", ui.links.length === 0, JSON.stringify(ui.links));
 const open = new URL(ui.open || "http://x/");
 check("embed: the demo leaves its own address alone (it is not the reader's page)", (await js(`${tunnel}.location.search`)) === "?embed&scenario=dual&seed=1", await js(`${tunnel}.location.search`));
 check("embed: 'Open in simulator' opens the same case in the full page", open.searchParams.get("scenario") === "dual" && open.searchParams.get("seed") === "1" && !open.searchParams.has("embed"), ui.open);
