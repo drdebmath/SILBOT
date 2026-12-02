@@ -16,27 +16,17 @@ wasm-bindgen.workspace = true
 js-sys.workspace = true
 web-sys = { workspace = true, features = [
     "Window",
-    "Document",
-    "NodeList",
-    "Text",
     "Element",
     "HtmlElement",
     "HtmlCanvasElement",
-    "HtmlButtonElement",
-    "HtmlInputElement",
-    "HtmlSelectElement",
-    "HtmlAnchorElement",
-    "CssStyleDeclaration",
     "DomRect",
     "DomTokenList",
-    "Storage",
-    "MediaQueryList",
     "EventTarget",
+    "AddEventListenerOptions",
     "Event",
     "MouseEvent",
     "PointerEvent",
     "WheelEvent",
-    "KeyboardEvent",
     "Performance",
     "WebGl2RenderingContext",
     "WebGlProgram",
@@ -44,7 +34,6 @@ web-sys = { workspace = true, features = [
     "WebGlBuffer",
     "WebGlVertexArrayObject",
     "WebGlUniformLocation",
-    "console",
 ] }
 
 [lints]

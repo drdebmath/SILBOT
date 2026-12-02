@@ -2,16 +2,17 @@
 //!
 //! Supports Full / Cavity Shell / X-Ray / Particles-Only modes, live 3D X/Y/Z
 //! cutaway slice planes, unfilled cavity overlay, hover ghost funnel, selected
-//! agent highlight, and light/dark themes.
+//! agent highlight, the 12-neighbour local view, circuit tubes and hole-boundary marks.
+//!
+//! Every colour is a slot of the `u_palette` uniform, filled from the page's design tokens
+//! (`set_palette`), so the scene follows the light and dark themes; a theme change cross-fades.
 
 use crate::camera::OrbitCamera;
 use crate::mesh::{build_inverted_cone, build_sphere, MeshData};
-use crate::shaders::{FRAGMENT_SHADER, VERTEX_SHADER};
-use silbot_core::config::{
-    hex_to_rgb, BACKGROUND_HEX, COLOR_FUNNEL, FUNNEL_HEIGHT, FUNNEL_RADIUS, FUNNEL_Y_OFFSET,
-    SPHERE_RADIUS,
-};
-use silbot_core::{pack_cavity_markers, pack_solidified_instances, SPHERE_INSTANCE_FLOATS};
+use crate::scene::{pack_cavity, pack_solidified, pal, push_sphere, Slot};
+use crate::shaders::{FRAGMENT_SHADER, PALETTE_SLOTS, VERTEX_SHADER};
+use silbot_core::config::{FUNNEL_HEIGHT, FUNNEL_RADIUS, FUNNEL_Y_OFFSET, SPHERE_RADIUS};
+use silbot_core::SPHERE_INSTANCE_FLOATS;
 use wasm_bindgen::JsCast;
 use web_sys::{
     HtmlCanvasElement, WebGl2RenderingContext as GL, WebGlBuffer, WebGlProgram, WebGlShader,
@@ -19,7 +20,8 @@ use web_sys::{
 };
 
 const INSTANCE_STRIDE_BYTES: i32 = (SPHERE_INSTANCE_FLOATS * 4) as i32;
-const DARK_BG_HEX: u32 = 0x0e_10_14;
+/// Seconds a theme change takes to cross-fade in the scene.
+const PALETTE_FADE_SECONDS: f32 = 0.25;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StructureViewMode {
@@ -56,7 +58,6 @@ pub struct RenderOptions {
     pub view_mode: StructureViewMode,
     pub show_cavity: bool,
     pub clip_max: [f32; 3],
-    pub dark_theme: bool,
 }
 
 struct InstancedLayer {
@@ -205,6 +206,13 @@ pub struct WebGlRenderer {
     u_clip_max: WebGlUniformLocation,
     u_clip_enabled: WebGlUniformLocation,
     u_alpha: WebGlUniformLocation,
+    u_palette: WebGlUniformLocation,
+    /// Palette now on screen, the one it fades from, and the one the tokens ask for (rgb per slot).
+    palette: [f32; PALETTE_SLOTS * 3],
+    palette_from: [f32; PALETTE_SLOTS * 3],
+    palette_target: [f32; PALETTE_SLOTS * 3],
+    palette_fade: f32,
+    palette_set: bool,
     _sphere_vbo: WebGlBuffer,
     _sphere_ebo: WebGlBuffer,
     _cone_vbo: WebGlBuffer,
@@ -217,6 +225,9 @@ pub struct WebGlRenderer {
     cavity_layer: InstancedLayer,
     highlight_layer: InstancedLayer,
     ghost_funnel_layer: InstancedLayer,
+    local_view_layer: InstancedLayer,
+    marks_layer: InstancedLayer,
+    bonds_layer: InstancedLayer,
     uploaded_solidified: usize,
     uploaded_funnels: usize,
     uploaded_cavity_count: usize,
@@ -232,11 +243,7 @@ impl WebGlRenderer {
         let opts = js_sys::Object::new();
         let _ = js_sys::Reflect::set(&opts, &"antialias".into(), &true.into());
         let _ = js_sys::Reflect::set(&opts, &"alpha".into(), &false.into());
-        let _ = js_sys::Reflect::set(
-            &opts,
-            &"powerPreference".into(),
-            &"high-performance".into(),
-        );
+        let _ = js_sys::Reflect::set(&opts, &"powerPreference".into(), &"high-performance".into());
         let ctx = canvas
             .get_context_with_context_options("webgl2", &opts)
             .map_err(|e| format!("webgl2 context error: {e:?}"))?
@@ -246,7 +253,9 @@ impl WebGlRenderer {
             .map_err(|_| "failed to cast WebGL2 context")?;
 
         let program = link_program(&gl, VERTEX_SHADER, FRAGMENT_SHADER)?;
-        let u_view = gl.get_uniform_location(&program, "u_view").ok_or("missing u_view")?;
+        let u_view = gl
+            .get_uniform_location(&program, "u_view")
+            .ok_or("missing u_view")?;
         let u_view_proj = gl
             .get_uniform_location(&program, "u_view_proj")
             .ok_or("missing u_view_proj")?;
@@ -271,6 +280,9 @@ impl WebGlRenderer {
         let u_alpha = gl
             .get_uniform_location(&program, "u_alpha")
             .ok_or("missing u_alpha")?;
+        let u_palette = gl
+            .get_uniform_location(&program, "u_palette")
+            .ok_or("missing u_palette")?;
 
         let sphere = build_sphere(SPHERE_RADIUS, 20, 16);
         let (sphere_vbo, sphere_ebo, sphere_idx_count) = upload_mesh(&gl, &sphere)?;
@@ -346,6 +358,30 @@ impl WebGlRenderer {
             16,
             GL::DYNAMIC_DRAW,
         )?;
+        let local_view_layer = InstancedLayer::new(
+            &gl,
+            &sphere_vbo,
+            &sphere_ebo,
+            sphere_idx_count,
+            64,
+            GL::DYNAMIC_DRAW,
+        )?;
+        let marks_layer = InstancedLayer::new(
+            &gl,
+            &sphere_vbo,
+            &sphere_ebo,
+            sphere_idx_count,
+            128,
+            GL::DYNAMIC_DRAW,
+        )?;
+        let bonds_layer = InstancedLayer::new(
+            &gl,
+            &sphere_vbo,
+            &sphere_ebo,
+            sphere_idx_count,
+            256,
+            GL::DYNAMIC_DRAW,
+        )?;
 
         gl.enable(GL::DEPTH_TEST);
         gl.depth_func(GL::LESS);
@@ -365,6 +401,13 @@ impl WebGlRenderer {
             u_clip_max,
             u_clip_enabled,
             u_alpha,
+            u_palette,
+            // Mid grey until the page hands over its tokens, so a missing palette is visible, not black.
+            palette: [0.5; PALETTE_SLOTS * 3],
+            palette_from: [0.5; PALETTE_SLOTS * 3],
+            palette_target: [0.5; PALETTE_SLOTS * 3],
+            palette_fade: 1.0,
+            palette_set: false,
             _sphere_vbo: sphere_vbo,
             _sphere_ebo: sphere_ebo,
             _cone_vbo: cone_vbo,
@@ -377,6 +420,9 @@ impl WebGlRenderer {
             cavity_layer,
             highlight_layer,
             ghost_funnel_layer,
+            local_view_layer,
+            marks_layer,
+            bonds_layer,
             uploaded_solidified: 0,
             uploaded_funnels: 0,
             uploaded_cavity_count: usize::MAX,
@@ -399,6 +445,41 @@ impl WebGlRenderer {
         self.gl.viewport(0, 0, pixel_w.max(1), pixel_h.max(1));
     }
 
+    /// Takes the page's token colours (`rgb` per slot, in `[0, 1]`). The first palette, and any
+    /// palette with `animate` off, applies at once; later ones cross-fade.
+    pub fn set_palette(&mut self, rgb: &[f32], animate: bool) {
+        let n = rgb.len().min(PALETTE_SLOTS * 3);
+        self.palette_target[..n].copy_from_slice(&rgb[..n]);
+        if animate && self.palette_set {
+            self.palette_from = self.palette;
+            self.palette_fade = 0.0;
+        } else {
+            self.palette = self.palette_target;
+            self.palette_fade = 1.0;
+        }
+        self.palette_set = true;
+    }
+
+    /// Advances the cross-fade by `dt` seconds; returns `true` while it is still running.
+    pub fn advance_palette(&mut self, dt: f32) -> bool {
+        if self.palette_fade >= 1.0 {
+            return false;
+        }
+        self.palette_fade = (self.palette_fade + dt / PALETTE_FADE_SECONDS).min(1.0);
+        let t = self.palette_fade;
+        for i in 0..self.palette.len() {
+            self.palette[i] =
+                self.palette_from[i] + (self.palette_target[i] - self.palette_from[i]) * t;
+        }
+        true
+    }
+
+    /// The palette the tokens asked for, slot by slot (for the page checks).
+    #[must_use]
+    pub fn palette_target(&self) -> &[f32] {
+        &self.palette_target
+    }
+
     pub fn sync_solidified(&mut self, positions: &[[f32; 3]]) {
         if positions.len() == self.uploaded_solidified {
             return;
@@ -406,18 +487,18 @@ impl WebGlRenderer {
         if self.uploaded_solidified != usize::MAX && positions.len() > self.uploaded_solidified {
             let delta = &positions[self.uploaded_solidified..];
             let mut delta_buf = Vec::new();
-            pack_solidified_instances(delta, &mut delta_buf);
+            pack_solidified(delta, &mut delta_buf);
             let start = self.uploaded_solidified;
             self.solidified_layer.append_or_grow(
                 &self.gl,
                 start,
                 &delta_buf,
-                |s| pack_solidified_instances(positions, s),
+                |s| pack_solidified(positions, s),
                 &mut self.scratch,
                 GL::DYNAMIC_DRAW,
             );
         } else {
-            pack_solidified_instances(positions, &mut self.scratch);
+            pack_solidified(positions, &mut self.scratch);
             self.solidified_layer
                 .upload(&self.gl, &self.scratch, GL::DYNAMIC_DRAW);
         }
@@ -431,7 +512,7 @@ impl WebGlRenderer {
         self.scratch.clear();
         self.scratch
             .reserve(positions.len() * SPHERE_INSTANCE_FLOATS);
-        let [r, g, b] = hex_to_rgb(COLOR_FUNNEL);
+        let [r, g, b] = pal(Slot::Home);
         for &p in positions {
             self.scratch.extend_from_slice(&[
                 p[0],
@@ -468,7 +549,7 @@ impl WebGlRenderer {
         if positions.len() == self.uploaded_cavity_count {
             return;
         }
-        pack_cavity_markers(positions, &mut self.scratch);
+        pack_cavity(positions, &mut self.scratch);
         self.cavity_layer
             .upload(&self.gl, &self.scratch, GL::DYNAMIC_DRAW);
         self.uploaded_cavity_count = positions.len();
@@ -481,10 +562,11 @@ impl WebGlRenderer {
         selected_agent_world: Option<[f32; 3]>,
     ) {
         if let Some((p, is_remove)) = hover_funnel_world {
+            // Danger when the click would remove a funnel, safe when it would place one.
             let color = if is_remove {
-                [0.94, 0.27, 0.27] // red tint when hovering existing funnel to remove
+                pal(Slot::Danger)
             } else {
-                [0.06, 0.73, 0.51] // emerald tint when placing a new funnel
+                pal(Slot::Safe)
             };
             let data = [
                 p[0],
@@ -511,28 +593,41 @@ impl WebGlRenderer {
         }
 
         if let Some(p) = selected_agent_world {
-            let data = [
-                p[0], p[1], p[2], 0.0, 0.0, 0.0, 1.0, 1.32, 1.32, 1.32, 0.98, 0.80, 0.08, 0.2,
-                0.1,
-            ];
+            self.scratch.clear();
+            push_sphere(&mut self.scratch, p, 1.32, pal(Slot::Accent), 0.2, 0.1);
             self.highlight_layer
-                .upload(&self.gl, &data, GL::DYNAMIC_DRAW);
+                .upload(&self.gl, &self.scratch, GL::DYNAMIC_DRAW);
         } else {
             self.highlight_layer.upload(&self.gl, &[], GL::DYNAMIC_DRAW);
         }
     }
 
+    /// The translucent spheres of a particle's 12 neighbour cells (pre-packed instances).
+    pub fn sync_local_view(&mut self, instances: &[f32]) {
+        self.local_view_layer
+            .upload(&self.gl, instances, GL::DYNAMIC_DRAW);
+    }
+
+    /// Translucent marks on lattice cells: hole boundaries (pre-packed instances).
+    pub fn sync_marks(&mut self, instances: &[f32]) {
+        self.marks_layer
+            .upload(&self.gl, instances, GL::DYNAMIC_DRAW);
+    }
+
+    /// Opaque tubes along bonds: circuits and local links (pre-packed instances).
+    pub fn sync_bonds(&mut self, instances: &[f32]) {
+        self.bonds_layer
+            .upload(&self.gl, instances, GL::DYNAMIC_DRAW);
+    }
+
     pub fn render(&self, camera: &OrbitCamera, opts: RenderOptions) {
         let gl = &self.gl;
-        let bg_hex = if opts.dark_theme {
-            DARK_BG_HEX
-        } else {
-            BACKGROUND_HEX
-        };
-        let [bg_r, bg_g, bg_b] = hex_to_rgb(bg_hex);
+        // Clear colour and fog are the page's `--canvas`.
+        let (bg_r, bg_g, bg_b) = (self.palette[0], self.palette[1], self.palette[2]);
         gl.clear_color(bg_r, bg_g, bg_b, 1.0);
         gl.clear(GL::COLOR_BUFFER_BIT | GL::DEPTH_BUFFER_BIT);
         gl.use_program(Some(&self.program));
+        gl.uniform3fv_with_f32_array(Some(&self.u_palette), &self.palette);
 
         let view = camera.view_matrix();
         let vp = camera.proj_matrix().mul(view);
@@ -573,13 +668,16 @@ impl WebGlRenderer {
         gl.uniform1f(Some(&self.u_clip_enabled), 0.0);
         self.solidified_layer.draw(gl);
         self.agents_layer.draw(gl);
+        self.bonds_layer.draw(gl);
         self.funnels_layer.draw(gl);
 
         // 2. Translucent pass (unfilled cavity markers, X-Ray outer shell, hover ghost, selection halo)
         let need_blend = opts.show_cavity
             || opts.view_mode == StructureViewMode::XRay
             || self.ghost_funnel_layer.instance_count > 0
-            || self.highlight_layer.instance_count > 0;
+            || self.highlight_layer.instance_count > 0
+            || self.local_view_layer.instance_count > 0
+            || self.marks_layer.instance_count > 0;
         if need_blend {
             gl.enable(GL::BLEND);
             gl.depth_mask(false);
@@ -588,6 +686,18 @@ impl WebGlRenderer {
                 gl.uniform1f(Some(&self.u_clip_enabled), 0.0);
                 gl.uniform1f(Some(&self.u_alpha), 0.42);
                 self.cavity_layer.draw(gl);
+            }
+
+            if self.marks_layer.instance_count > 0 {
+                gl.uniform1f(Some(&self.u_clip_enabled), 0.0);
+                gl.uniform1f(Some(&self.u_alpha), 0.55);
+                self.marks_layer.draw(gl);
+            }
+
+            if self.local_view_layer.instance_count > 0 {
+                gl.uniform1f(Some(&self.u_clip_enabled), 0.0);
+                gl.uniform1f(Some(&self.u_alpha), 0.38);
+                self.local_view_layer.draw(gl);
             }
 
             if self.highlight_layer.instance_count > 0 {

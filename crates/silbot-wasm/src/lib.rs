@@ -1,12 +1,15 @@
 //! WebAssembly entrypoints for SILBOT:
-//! 1. `start_app(seed)` — full interactive 3D WebGL2 programmable matter simulator in pure Rust.
+//! 1. `start_app(canvas, seed)` — the interactive 3D WebGL2 programmable matter simulator: the
+//!    engine handle the page drives.
 //! 2. `run_headless_json(config_json)` — headless simulation runner for Node/browser parity tests.
 
 mod app;
 mod camera;
+mod explain;
 mod math;
 mod mesh;
 mod renderer;
+mod scene;
 mod shaders;
 
 pub use app::SilbotApp;
@@ -20,14 +23,19 @@ use silbot_core::{
 use std::collections::HashSet;
 use wasm_bindgen::prelude::*;
 
-/// Starts the full pure-Rust WebGL2 interactive SILBOT simulator on the page.
+/// Mounts the interactive SILBOT simulator on `canvas`: the simulation, the WebGL2 scene, the
+/// camera and the canvas input. The page (`web/app.js`, on the shared visual kit) owns the
+/// chrome and drives the handle from its animation loop.
 /// Pass an optional integer seed (e.g. from `?seed=42`) for reproducible runs.
 ///
 /// # Errors
-/// Returns a JS error if WebGL2 or required DOM elements are missing.
+/// Returns a JS error if WebGL2 is not available.
 #[wasm_bindgen]
-pub fn start_app(seed: Option<u32>) -> Result<SilbotApp, JsValue> {
-    app::mount_app(seed)
+pub fn start_app(
+    canvas: web_sys::HtmlCanvasElement,
+    seed: Option<u32>,
+) -> Result<SilbotApp, JsValue> {
+    app::mount_app(canvas, seed)
 }
 
 #[derive(Deserialize, Default)]

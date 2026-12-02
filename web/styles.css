@@ -1,606 +1,120 @@
-/* SILBOT UI: frosted floating panels, light/dark themes, and mobile-first responsive layout. */
+/* SILBOT: only what this simulator adds to the shared kit (web/kit/tokens.css, web/kit/chrome.css).
+ * No colour is written here: every one is a token. */
 
-:root {
-  color-scheme: light;
-  --canvas: #eef2f5;
-  --surface: rgba(255, 255, 255, 0.88);
-  --surface-solid: #ffffff;
-  --surface-2: rgba(241, 245, 249, 0.9);
-  --border: rgba(15, 23, 42, 0.11);
-  --border-strong: rgba(15, 23, 42, 0.2);
-  --text: #0f172a;
-  --text-2: #475569;
-  --text-3: #64748b;
-  --accent: #0284c7;
-  --accent-text: #ffffff;
-  --accent-weak: rgba(2, 132, 199, 0.12);
-  --green: #10b981;
-  --red: #ef4444;
-  --purple: #8b5cf6;
-  --shadow: 0 2px 6px rgba(15, 23, 42, 0.06), 0 10px 28px rgba(15, 23, 42, 0.1);
-  --radius: 12px;
-  --radius-sm: 8px;
-  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
+/* ------------------------------------------------------------------ stage */
+#canvas { cursor: grab; }
+#canvas.clickable { cursor: pointer; }
+#canvas.panning { cursor: grabbing; }
+/* Rings, arrows and labels projected from the 3D scene. It never takes the pointer. */
+#overlay2d { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --canvas: #0e1014;
-  --surface: rgba(24, 27, 34, 0.88);
-  --surface-solid: #181b22;
-  --surface-2: rgba(34, 38, 48, 0.92);
-  --border: rgba(226, 232, 240, 0.1);
-  --border-strong: rgba(226, 232, 240, 0.2);
-  --text: #f1f5f9;
-  --text-2: #94a3b8;
-  --text-3: #64748b;
-  --accent: #38bdf8;
-  --accent-text: #082f49;
-  --accent-weak: rgba(56, 189, 248, 0.16);
-  --green: #10b981;
-  --red: #f87171;
-  --purple: #a78bfa;
-  --shadow: 0 2px 8px rgba(0, 0, 0, 0.35), 0 12px 30px rgba(0, 0, 0, 0.45);
-}
+/* ----------------------------------------------------------- view options */
+/* The view panel takes the settings' place on the left: one of the two is open. */
+#view_panel { top: 68px; left: 12px; width: 300px; max-height: calc(100vh - 80px); display: flex; flex-direction: column; }
+#view_panel:not([hidden]) ~ #legend { left: 324px; }
+#view_panel:not([hidden]) ~ #turn_caption { left: 324px; width: min(500px, calc(100vw - 440px)); }
+#view_panel:not([hidden]) ~ .side-panel { left: 324px; width: min(520px, calc(100vw - 440px)); }
 
-* { box-sizing: border-box; }
-html, body {
-  margin: 0;
-  padding: 0;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  background-color: var(--canvas);
-  color: var(--text);
-  font: 13px/1.4 var(--font);
-  -webkit-font-smoothing: antialiased;
-}
-button, input, select { font: inherit; color: inherit; }
-.num { font-variant-numeric: tabular-nums; }
-[hidden] { display: none !important; }
+/* View cube: above the view tools; shows where the camera looks from. */
+#view_cube { right: 12px; bottom: calc(100vh - var(--tools-top, 100vh) + 8px); padding: 4px; line-height: 0; cursor: pointer; z-index: 4; }
+#view_cube canvas { display: block; width: 48px; height: 48px; }
 
-/* Full-bleed WebGL2 stage */
-#canvas-container {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100dvh;
-}
-#silbot-canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-  touch-action: none;
-  user-select: none;
-  -webkit-user-select: none;
-  cursor: grab;
-}
-#silbot-canvas.dragging { cursor: grabbing; }
-#silbot-canvas.clickable { cursor: pointer; }
+/* ---------------------------------------------------------------- toolbar */
+#toolbar { flex-wrap: nowrap; }
+#algorithm { max-width: 170px; }
 
-/* Shared glass panels */
-.panel {
-  background: var(--surface);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
+/* ----------------------------------------------------------------- legend */
+.dot.k-idle { background: var(--s-idle); }
+.dot.k-moving { background: var(--s-moving); }
+.dot.k-held { background: var(--s-held); }
+.dot.k-solid { background: var(--x-solid); }
+.dot.k-cavity { background: var(--x-cavity); }
+.dot.k-home { background: var(--n-home); }
+.dot.k-suspect { background: var(--e-suspect); }
+.dot.k-light-1 { background: var(--light-1); }
+.dot.k-light-2 { background: var(--light-2); }
+.dot.k-light-3 { background: var(--light-3); }
+.dot.k-light-4 { background: var(--light-4); }
+.dot.k-light-5 { background: var(--light-5); }
+.dot.k-light-6 { background: var(--light-6); }
+.dot.k-light-7 { background: var(--light-7); }
+.dot.k-light-8 { background: var(--light-8); }
+#legend .swatches { display: inline-flex; gap: 2px; }
+
+/* -------------------------------------------------------------- inspector */
+/* Under the toolbar at every width: SILBOT's toolbar is long enough to reach it. The card is long, so
+ * the page tells it how far down it may reach before it meets a panel below it (web/app.js fitPanels). */
+#inspector { max-height: var(--insp-max, calc(100vh - var(--top-h, 56px) - 20px)); }
+@media (min-width: 761px) {
+  #inspector { top: calc(var(--top-h, 56px) + 8px); }
+}
+/* A narrow window with the settings open: the card takes what is left beside them. */
+@media (min-width: 761px) and (max-width: 818px) {
+  :is(#settings, #view_panel):not([hidden]) ~ #inspector { left: 324px; width: auto; }
+}
+#inspector .chip svg { flex: none; color: var(--text-2); }
+#inspector dd .chip { justify-content: flex-end; flex-wrap: wrap; }
+/* A particle's memory, bit by bit. */
+.bits { display: inline-flex; gap: 2px; margin-left: 6px; vertical-align: middle; }
+.bits i { width: 7px; height: 7px; border-radius: 2px; border: 1px solid var(--border-strong); }
+.bits i.on { background: var(--accent); border-color: var(--accent); }
+
+/* ---------------------------------------------------------------- caption */
+#turn_caption .cap-beats { display: flex; gap: 4px; }
+#turn_caption .cap-beats span { padding: 1px 8px; border-radius: 999px; font-size: 11px; color: var(--text-3); background: var(--surface-2); }
+#turn_caption .cap-beats span.on { background: var(--accent-weak); color: var(--accent); font-weight: 600; }
+
+/* -------------------------------------------------------------- event log */
+.log-list { list-style: none; margin: 0; padding: 0; max-height: 170px; overflow-y: auto; display: grid; gap: 2px;
+  font-family: var(--mono); font-size: 11.5px; line-height: 1.4; color: var(--text-2); white-space: pre-wrap; }
+/* The caption has the same place: while a turn is explained, the log steps aside. */
+body:has(#turn_caption:not([hidden])) #log_panel { display: none; }
+
+/* --------------------------------------------------------------- settings */
+.funnel-tools { display: grid; gap: 6px; }
+.funnel-tools .sub { margin: 0; color: var(--text-3); font-size: 11.5px; line-height: 1.4; }
+.funnel-tools .row { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* ----------------------------------------------------------------- layout */
+/* The legend can take two rows here, and the view tools two columns: the legend stops short of the
+ * tools, and the caption and the log sit above the legend, however tall it is. */
+@media (min-width: 761px) {
+  #legend { max-width: min(640px, calc(100vw - 132px)); }
+  :is(#settings, #view_panel):not([hidden]) ~ #legend { max-width: calc(100vw - 448px); }
+}
+@media (min-width: 761px) and (min-height: 521px) {
+  #turn_caption, .side-panel { bottom: calc(var(--legend-h, 36px) + 20px); }
 }
 
-.panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border);
+/* ------------------------------------------------------------- responsive */
+@media (max-width: 760px), (max-height: 520px) {
+  #view_cube { display: none; }
 }
-.panel-head h2, .panel-head h3 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.2px;
+@media (max-height: 520px) {
+  #view_panel { max-height: calc(100vh - var(--top-h, 56px) - 20px); }
+  /* Above the row of view tools, like the caption. */
+  .side-panel, :is(#settings, #view_panel):not([hidden]) ~ .side-panel { bottom: 68px; }
+  #view_panel:not([hidden]) ~ #turn_caption { bottom: 68px; left: 12px; width: min(500px, calc(100vw - 100px)); }
 }
-.head-actions { display: flex; align-items: center; gap: 6px; }
-
-.divider {
-  width: 1px;
-  height: 20px;
-  background: var(--border-strong);
-  margin: 0 2px;
-  flex-shrink: 0;
-}
-
-/* Buttons & inputs */
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text);
-  font-weight: 600;
-  font-size: 12.5px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.12s, border-color 0.12s, transform 0.08s, opacity 0.15s;
-}
-.btn:hover:not(:disabled) { background: var(--surface-2); border-color: var(--border); }
-.btn:active:not(:disabled) { transform: scale(0.97); }
-.btn:disabled { opacity: 0.42; cursor: not-allowed; }
-.btn[aria-pressed="true"] {
-  background: var(--accent-weak);
-  color: var(--accent);
-  border-color: rgba(2, 132, 199, 0.28);
-}
-.btn.primary { background: var(--accent); color: var(--accent-text); }
-.btn.primary:hover:not(:disabled) { filter: brightness(1.06); background: var(--accent); }
-.btn.accent-green { background: var(--green); color: #ffffff; }
-.btn.accent-green:hover:not(:disabled) { filter: brightness(1.05); background: var(--green); }
-.btn.accent-red { background: var(--red); color: #ffffff; }
-.btn.accent-red:hover:not(:disabled) { filter: brightness(1.05); background: var(--red); }
-.btn.small { height: 28px; padding: 0 8px; font-size: 12px; }
-.btn.icon-only { width: 28px; padding: 0; }
-.btn.outline { border-color: var(--border-strong); background: var(--surface-2); }
-.btn.danger-text { color: var(--red); }
-.link-btn {
-  border: none;
-  background: none;
-  color: var(--accent);
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-  padding: 2px 4px;
-}
-.link-btn:hover { text-decoration: underline; }
-
-select, input[type="number"] {
-  height: 32px;
-  padding: 0 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--surface-solid);
-  color: var(--text);
-  font-size: 12.5px;
-  outline: none;
-}
-select:focus, input[type="number"]:focus { border-color: var(--accent); }
-
-.badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--accent);
-  color: var(--accent-text);
-  font-size: 10.5px;
-  font-weight: 700;
-}
-
-/* Top Toolbar */
-#toolbar {
-  position: fixed;
-  top: max(12px, env(safe-area-inset-top));
-  left: max(12px, env(safe-area-inset-left));
-  z-index: 20;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 5px 7px;
-  max-width: calc(100vw - 24px);
-}
-.brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 800;
-  font-size: 13px;
-  letter-spacing: 0.6px;
-  padding: 0 6px 0 4px;
-  color: var(--accent);
-}
-.brand-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, #8b5cf6, #0284c7);
-}
-#preset { max-width: 155px; }
-#speed { width: 66px; }
-
-/* Top-Right Live HUD */
-#hud {
-  position: fixed;
-  top: max(12px, env(safe-area-inset-top));
-  right: max(12px, env(safe-area-inset-right));
-  z-index: 18;
-  width: 224px;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-.hud-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-}
-.hud-title {
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--text-3);
-}
-.hud-pct { font-size: 16px; font-weight: 800; color: var(--accent); }
-.progress {
-  width: 100%;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  overflow: hidden;
-  border: 1px solid var(--border);
-}
-#hud-bar {
-  height: 100%;
-  width: 0%;
-  background: linear-gradient(90deg, #10b981, #0284c7);
-  border-radius: 999px;
-  transition: width 0.15s ease-out;
-}
-.hud-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px 4px;
-}
-.hud-metric {
-  display: flex;
-  flex-direction: column;
-  background: var(--surface-2);
-  border-radius: 6px;
-  padding: 4px 6px;
-}
-.hud-metric .k { font-size: 10px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.3px; }
-.hud-metric .v { font-size: 12.5px; font-weight: 700; color: var(--text); }
-.hud-hint {
-  font-size: 11.5px;
-  color: var(--text-2);
-  background: var(--accent-weak);
-  padding: 5px 8px;
-  border-radius: 6px;
-  line-height: 1.3;
-}
-
-/* Left Controls & Cutaway Drawer */
-#controls-drawer {
-  position: fixed;
-  top: calc(max(12px, env(safe-area-inset-top)) + 52px);
-  left: max(12px, env(safe-area-inset-left));
-  z-index: 16;
-  width: 268px;
-  max-height: calc(100dvh - 132px);
-  display: flex;
-  flex-direction: column;
-}
-.drawer-body {
-  padding: 10px 12px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.section { display: flex; flex-direction: column; gap: 7px; }
-.section + .section { padding-top: 10px; border-top: 1px solid var(--border); }
-.section-head { display: flex; align-items: center; justify-content: space-between; }
-.section-label {
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--text-3);
-}
-
-.segmented {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 3px;
-  padding: 3px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-}
-.seg {
-  border: none;
-  background: transparent;
-  border-radius: 6px;
-  padding: 5px 2px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-2);
-  cursor: pointer;
-}
-.seg.active {
-  background: var(--surface-solid);
-  color: var(--accent);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
-}
-
-.toggle-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--text-2);
-  cursor: pointer;
-  user-select: none;
-}
-.toggle-row input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
-
-.slider-row {
-  display: grid;
-  grid-template-columns: 60px 1fr 40px;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--text-2);
-}
-.slider-row input[type="range"] {
-  width: 100%;
-  margin: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-.slider-row .val { text-align: right; font-size: 11.5px; color: var(--text); font-weight: 600; }
-
-.field-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--text-2);
-}
-.seed-group { display: flex; align-items: center; gap: 4px; }
-#inp-seed { width: 96px; height: 28px; font-family: var(--mono); font-size: 12px; }
-
-.actions-row {
-  flex-direction: row;
-  gap: 8px;
-}
-.actions-row .btn { flex: 1; }
-
-/* Collapsible Event Log Drawer */
-#log-drawer {
-  position: fixed;
-  right: max(12px, env(safe-area-inset-right));
-  bottom: calc(max(12px, env(safe-area-inset-bottom)) + 52px);
-  z-index: 16;
-  width: 300px;
-  height: 260px;
-  display: flex;
-  flex-direction: column;
-}
-#event-log {
-  flex: 1;
-  min-height: 0;
-  padding: 8px 10px;
-  overflow-y: auto;
-  font-family: var(--mono);
-  font-size: 11.5px;
-  color: var(--text-2);
-}
-.log-entry {
-  margin-bottom: 5px;
-  padding-bottom: 4px;
-  border-bottom: 1px solid var(--border);
-  word-break: break-word;
-}
-.log-time { color: var(--text-3); margin-right: 5px; font-weight: 700; }
-
-/* Floating Agent Inspector */
-#inspector {
-  position: fixed;
-  top: calc(max(12px, env(safe-area-inset-top)) + 206px);
-  right: max(12px, env(safe-area-inset-right));
-  z-index: 17;
-  width: 224px;
-}
-.insp-title { display: flex; align-items: center; gap: 6px; }
-.swatch { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
-.state-pill {
-  font-size: 10px;
-  font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--accent-weak);
-  color: var(--accent);
-}
-.insp-grid {
-  margin: 0;
-  padding: 8px 12px 10px;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 4px 10px;
-  font-size: 11.5px;
-}
-.insp-grid dt { color: var(--text-3); }
-.insp-grid dd { margin: 0; text-align: right; font-family: var(--mono); color: var(--text); font-weight: 600; }
-
-/* Bottom View Tools Bar */
-#view-tools {
-  position: fixed;
-  bottom: max(12px, env(safe-area-inset-bottom));
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 18;
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  padding: 4px 6px;
-  max-width: calc(100vw - 24px);
-}
-#btn-restore-ui {
-  position: fixed;
-  bottom: max(14px, env(safe-area-inset-bottom));
-  right: max(14px, env(safe-area-inset-right));
-  z-index: 30;
-}
-
-/* Hover Tooltip & Toast */
-#hover-tip {
-  position: fixed;
-  z-index: 40;
-  pointer-events: none;
-  padding: 5px 9px;
-  border-radius: 7px;
-  background: var(--surface-solid);
-  border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow);
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text);
-  white-space: nowrap;
-}
-#toast {
-  position: fixed;
-  left: 50%;
-  bottom: calc(max(12px, env(safe-area-inset-bottom)) + 54px);
-  transform: translateX(-50%);
-  z-index: 50;
-  padding: 7px 14px;
-  border-radius: 999px;
-  background: var(--surface-solid);
-  border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-/* Help Modal */
-.overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  background: rgba(15, 23, 42, 0.42);
-  backdrop-filter: blur(4px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-}
-.dialog { width: min(440px, 100%); max-height: 85dvh; overflow-y: auto; }
-.keys {
-  padding: 12px 14px;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 8px 14px;
-  align-items: center;
-  font-size: 12.5px;
-}
-.combo { white-space: nowrap; color: var(--text-3); }
-kbd {
-  font-family: var(--mono);
-  font-size: 11px;
-  padding: 2px 6px;
-  border-radius: 5px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface-2);
-  color: var(--text);
-}
-
-/* Clean view (H) hides all chrome except restore button */
-body.clean-view :is(#toolbar, #hud, #controls-drawer, #log-drawer, #inspector, #view-tools, #hover-tip) {
-  display: none !important;
-}
-
-/* ------------------------------------------------------------ Tablet */
-@media (max-width: 1120px) {
-  #toolbar .label { display: none; }
-  #hud { top: calc(max(12px, env(safe-area-inset-top)) + 52px); }
-}
-
-/* ------------------------------------------------------------ Phones & narrow viewports */
 @media (max-width: 760px) {
-  #toolbar {
-    top: max(8px, env(safe-area-inset-top));
-    left: 8px;
-    right: 8px;
-    max-width: none;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    row-gap: 4px;
-    padding: 5px 6px;
-  }
-  #toolbar .brand, #toolbar .divider { display: none; }
-  #preset { flex: 1 1 130px; min-width: 0; max-width: none; }
-  #speed { width: 58px; }
-
-  #hud {
-    top: calc(max(8px, env(safe-area-inset-top)) + 84px);
-    left: 8px;
-    right: 8px;
-    width: auto;
-    padding: 7px 10px;
-    gap: 5px;
-  }
-  #hud .hud-extra, #hud .hud-hint { display: none; }
-  #hud .hud-grid { grid-template-columns: repeat(2, 1fr); }
-  #hud .hud-metric { flex-direction: row; align-items: baseline; justify-content: space-between; padding: 3px 8px; }
-
-  /* Drawers become finger-friendly bottom sheets */
-  #controls-drawer, #log-drawer {
-    top: auto;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    width: 100%;
-    max-height: 68dvh;
-    height: auto;
-    border-radius: 16px 16px 0 0;
-    border-left: none;
-    border-right: none;
-    border-bottom: none;
-    padding-bottom: env(safe-area-inset-bottom);
-    z-index: 35;
-    box-shadow: 0 -10px 32px rgba(0, 0, 0, 0.22);
-  }
-  #log-drawer { height: 52dvh; }
-
-  #inspector {
-    top: auto;
-    left: 8px;
-    right: 8px;
-    bottom: calc(max(8px, env(safe-area-inset-bottom)) + 54px);
-    width: auto;
-  }
-
-  #view-tools {
-    left: 8px;
-    right: 8px;
-    bottom: max(8px, env(safe-area-inset-bottom));
-    transform: none;
-    max-width: none;
-    justify-content: space-between;
-    padding: 4px;
-  }
-  #view-tools .divider { display: none; }
-  #view-tools .btn { flex: 1 1 0; min-width: 0; padding: 0 2px; font-size: 11.5px; }
-  #btn-json { display: none; }
+  #toolbar { flex-wrap: wrap; }
+  #algorithm { max-width: none; }
+  /* The card leaves the scene it describes in view under it. */
+  #inspector { max-height: min(var(--insp-max, 44vh), 44vh); }
+  /* Two rows of controls, not three: the speed menu gives way. */
+  #playback { flex: 1 1 96px; min-width: 0; }
+  /* A bottom sheet, like the settings. */
+  #view_panel { top: auto; left: 0; right: 0; bottom: 0; width: auto; max-height: 72vh; border-radius: 16px 16px 0 0; z-index: 25; box-shadow: 0 -8px 30px var(--shade); }
+  #view_panel:not([hidden]) ~ #legend { left: 8px; right: 8px; bottom: 64px; max-width: none; }
+  /* While a turn is explained, the caption takes the legend's place. */
+  body:has(#turn_caption:not([hidden])) #legend { display: none; }
+  #turn_caption, :is(#settings, #view_panel):not([hidden]) ~ #turn_caption { left: 8px; right: 8px; bottom: 64px; width: auto; }
+  #view_panel:not([hidden]) ~ .side-panel { left: 8px; right: 8px; bottom: 64px; width: auto; }
+}
+@media (min-width: 761px) and (max-width: 1219px) {
+  #view_panel:not([hidden]) ~ .side-panel { width: auto; right: 104px; }
 }
 
-/* Touch screens: generous 40px tap targets */
-@media (pointer: coarse) {
-  .btn { min-height: 38px; min-width: 36px; }
-  .btn.small { min-height: 36px; }
-  select, input[type="number"] { min-height: 38px; }
-  input[type="range"] { height: 28px; }
-}
+/* ------------------------------------------------------------------ embed */
+body.embed #toolbar > :is(#autofill, #inject, #toggle_log) { display: none; }
+body.embed :is(#view_panel, #view_cube) { display: none !important; }

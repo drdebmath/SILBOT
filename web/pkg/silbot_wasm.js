@@ -218,16 +218,19 @@ function takeFromExternrefTable0(idx) {
     return value;
 }
 /**
- * Starts the full pure-Rust WebGL2 interactive SILBOT simulator on the page.
+ * Mounts the interactive SILBOT simulator on `canvas`: the simulation, the WebGL2 scene, the
+ * camera and the canvas input. The page (`web/app.js`, on the shared visual kit) owns the
+ * chrome and drives the handle from its animation loop.
  * Pass an optional integer seed (e.g. from `?seed=42`) for reproducible runs.
  *
  * # Errors
- * Returns a JS error if WebGL2 or required DOM elements are missing.
+ * Returns a JS error if WebGL2 is not available.
+ * @param {HTMLCanvasElement} canvas
  * @param {number | null} [seed]
  * @returns {SilbotApp}
  */
-export function start_app(seed) {
-    const ret = wasm.start_app(isLikeNone(seed) ? 0x100000001 : (seed) >>> 0);
+export function start_app(canvas, seed) {
+    const ret = wasm.start_app(canvas, isLikeNone(seed) ? 0x100000001 : (seed) >>> 0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -264,19 +267,35 @@ export function run_headless_json(config_json) {
     }
 }
 
-function __wbg_adapter_28(arg0, arg1, arg2) {
-    wasm.closure7_externref_shim(arg0, arg1, arg2);
+function passArrayF32ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 4, 4) >>> 0;
+    getFloat32ArrayMemory0().set(arg, ptr / 4);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
 }
 
-function __wbg_adapter_37(arg0, arg1, arg2) {
-    wasm._dyn_core_9b3796e30d99ddb7___ops__function__FnMut_______Output______as_wasm_bindgen_48fae55b95c3bb17___closure__WasmClosure___describe__invoke___f64_____(arg0, arg1, arg2);
+let cachedUint32ArrayMemory0 = null;
+
+function getUint32ArrayMemory0() {
+    if (cachedUint32ArrayMemory0 === null || cachedUint32ArrayMemory0.byteLength === 0) {
+        cachedUint32ArrayMemory0 = new Uint32Array(wasm.memory.buffer);
+    }
+    return cachedUint32ArrayMemory0;
+}
+
+function getArrayU32FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getUint32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
+}
+function __wbg_adapter_26(arg0, arg1, arg2) {
+    wasm.closure8_externref_shim(arg0, arg1, arg2);
 }
 
 const SilbotAppFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_silbotapp_free(ptr >>> 0, 1));
 /**
- * Interactive WASM app handle exposed to `window.silbot` for inspection and UI checks.
+ * Interactive WASM app handle exposed to the page as `window.silbot.app`.
  */
 export class SilbotApp {
 
@@ -300,6 +319,73 @@ export class SilbotApp {
         wasm.__wbg_silbotapp_free(ptr, 0);
     }
     /**
+     * The hover label: `{ text, x, y }` or `null`.
+     * @returns {string}
+     */
+    hover_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.silbotapp_hover_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * One setting changed (`web/settings.js`): `key` and its value as JSON. Returns `live` (applied
+     * to the running simulation), `rebuilt` (a new run was built) or `dirty` (the run continues
+     * with the old value until Reset).
+     * @param {string} key
+     * @param {string} json_value
+     * @returns {string}
+     */
+    on_setting(key, json_value) {
+        let deferred4_0;
+        let deferred4_1;
+        try {
+            const ptr0 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passStringToWasm0(json_value, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len1 = WASM_VECTOR_LEN;
+            const ret = wasm.silbotapp_on_setting(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            var ptr3 = ret[0];
+            var len3 = ret[1];
+            if (ret[3]) {
+                ptr3 = 0; len3 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred4_0 = ptr3;
+            deferred4_1 = len3;
+            return getStringFromWasm0(ptr3, len3);
+        } finally {
+            wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+        }
+    }
+    /**
+     * Restores a camera read with `camera`.
+     * @param {Float32Array} v
+     */
+    set_camera(v) {
+        const ptr0 = passArrayF32ToWasm0(v, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.silbotapp_set_camera(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
+     * The space the page's panels take at each edge, in CSS pixels: the picture is centred in
+     * what they leave free.
+     * @param {number} top
+     * @param {number} right
+     * @param {number} bottom
+     * @param {number} left
+     */
+    set_insets(top, right, bottom, left) {
+        wasm.silbotapp_set_insets(this.__wbg_ptr, top, right, bottom, left);
+    }
+    /**
+     * The run's numbers and state, for the HUD, the legend and the test handle.
      * @returns {string}
      */
     stats_json() {
@@ -315,6 +401,159 @@ export class SilbotApp {
         }
     }
     /**
+     * The configuration the running simulation was built from: the fields of the core's
+     * `SimConfig`, with `preset`, `funnels` and `auto_fill`. `silbot-cli run` takes it as it is.
+     * @returns {string}
+     */
+    config_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.silbotapp_config_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Replaces the funnels with `[[x, y, z], …]`.
+     * @param {string} json
+     */
+    set_funnels(json) {
+        const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.silbotapp_set_funnels(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * The scene's colours, from the page's design tokens: `rgb` per palette slot in `[0, 1]`.
+     * @param {Float32Array} rgb
+     * @param {boolean} animate
+     */
+    set_palette(rgb, animate) {
+        const ptr0 = passArrayF32ToWasm0(rgb, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.silbotapp_set_palette(this.__wbg_ptr, ptr0, len0, animate);
+    }
+    /**
+     * Where particle `id` is on screen, `[x, y]` in CSS pixels, or empty when it is not in view.
+     * @param {number} id
+     * @returns {Float32Array}
+     */
+    agent_screen(id) {
+        const ret = wasm.silbotapp_agent_screen(this.__wbg_ptr, id);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * The turn caption: `{ head, beats: [who, look, decide, move], beat }`, or `null` when no
+     * turn is on screen.
+     * @returns {string}
+     */
+    caption_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.silbotapp_caption_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Funnels now placed, as `[[x, y, z], …]`.
+     * @returns {string}
+     */
+    funnels_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.silbotapp_funnels_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Everything the inspector shows about the selection, or `null`.
+     * @returns {string}
+     */
+    inspect_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.silbotapp_inspect_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * The palette in use, as `#rrggbb` per slot (JSON array), for the page checks.
+     * @returns {string}
+     */
+    palette_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.silbotapp_palette_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Turns automatic injection on or off; returns whether it is now on.
+     * @param {boolean} on
+     * @returns {boolean}
+     */
+    set_autofill(on) {
+        const ret = wasm.silbotapp_set_autofill(this.__wbg_ptr, on);
+        return ret !== 0;
+    }
+    /**
+     * `iso`, `top`, `front` or `side`: looks at the block from there, fitted to the free view.
+     * @param {string} name
+     */
+    camera_preset(name) {
+        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.silbotapp_camera_preset(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
+     * Every setting at once (a link, Defaults): `json` is an object by key. Builds a new run with
+     * the preset's own funnels.
+     * @param {string} json
+     */
+    apply_settings(json) {
+        const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.silbotapp_apply_settings(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Turns the camera to look at the selected particle.
+     */
+    center_on_selected() {
+        wasm.silbotapp_center_on_selected(this.__wbg_ptr);
+    }
+    /**
+     * A clickable top-rim node clear of the page's panels, `[x, y]` in CSS pixels, or empty.
      * @returns {Float32Array}
      */
     find_clickable_top_node_screen() {
@@ -324,11 +563,192 @@ export class SilbotApp {
         return v1;
     }
     /**
+     * Plays or pauses; returns whether it now plays. Play places the default funnel when there is
+     * none, starts the fill, and starts a new run after one has ended.
+     * @param {boolean} on
+     * @returns {boolean}
+     */
+    play(on) {
+        const ret = wasm.silbotapp_play(this.__wbg_ptr, on);
+        return ret !== 0;
+    }
+    /**
+     * `unit` is `tick` (one tick; one round of a discrete scheduler, shown as beats) or `second`
+     * (twenty ticks at once). The run stays paused.
+     * @param {string} unit
+     * @param {number} count
+     */
+    step(unit, count) {
+        const ptr0 = passStringToWasm0(unit, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.silbotapp_step(this.__wbg_ptr, ptr0, len0, count);
+    }
+    /**
+     * Advances the run by the wall-clock time since the last call, and draws. Returns what
+     * changed, as bits: 1 selection, 2 log lines, 4 hover, 8 caption, 16 run state, 32 ended.
+     * @param {number} ts_ms
+     * @returns {number}
+     */
+    frame(ts_ms) {
+        const ret = wasm.silbotapp_frame(this.__wbg_ptr, ts_ms);
+        return ret >>> 0;
+    }
+    /**
+     * A new run with the current settings, keeping the funnels in place.
+     */
+    reset() {
+        const ret = wasm.silbotapp_reset(this.__wbg_ptr);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * PR #2 controls: `clear_funnels` (remove them), `remove_funnels` (remove them and stop the
+     * fill, as at completion), `force_solidify` (queue every active particle, bottom-up).
+     * Returns how many funnels or particles it touched.
+     * @param {string} name
+     * @returns {number}
+     */
+    action(name) {
+        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.silbotapp_action(this.__wbg_ptr, ptr0, len0);
+        return ret >>> 0;
+    }
+    /**
+     * `[theta, phi, radius, target x, y, z]`.
+     * @returns {Float32Array}
+     */
+    camera() {
+        const ret = wasm.silbotapp_camera(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Injects one particle at every funnel.
+     */
+    inject() {
+        wasm.silbotapp_inject(this.__wbg_ptr);
+    }
+    /**
+     * Draws the current state now (before reading the canvas back for an image).
+     */
+    render() {
+        wasm.silbotapp_render(this.__wbg_ptr);
+    }
+    resize() {
+        wasm.silbotapp_resize(this.__wbg_ptr);
+    }
+    /**
+     * Selects particle `id`; a negative id clears the selection.
+     * @param {number} id
+     */
+    select(id) {
+        wasm.silbotapp_select(this.__wbg_ptr, id);
+    }
+    /**
+     * Advances the core directly, with no drawing between updates (for checks and benchmarks).
      * @param {number} steps
      * @param {number} dt
      */
-    step(steps, dt) {
-        wasm.silbotapp_step(this.__wbg_ptr, steps, dt);
+    advance(steps, dt) {
+        wasm.silbotapp_advance(this.__wbg_ptr, steps, dt);
+    }
+    /**
+     * The 2D marks of this frame, nine floats each, in CSS pixels:
+     * `[kind, x, y, x2 | radius, y2, style, dashed | value, arrow, 0]` with kind 1 a ring
+     * (radius in the fourth slot), 2 a line, 3 a label (its number in the seventh slot).
+     * Styles: 0 selection, 1 hover, 2 acting, 3 caution, 4 danger, 5 neutral, 6 port number.
+     * @returns {Float32Array}
+     */
+    overlay() {
+        const ret = wasm.silbotapp_overlay(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Multiplies the camera distance (`< 1` zooms in).
+     * @param {number} factor
+     */
+    zoom_by(factor) {
+        wasm.silbotapp_zoom_by(this.__wbg_ptr, factor);
+    }
+    /**
+     * The selected particle's id, or -1.
+     * @returns {number}
+     */
+    selected() {
+        const ret = wasm.silbotapp_selected(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * One view option changed (`web/settings.js`, the View panel): never restarts the run.
+     * @param {string} key
+     * @param {string} json_value
+     */
+    set_view(key, json_value) {
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(json_value, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.silbotapp_set_view(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Ids of the active particles, in creation order.
+     * @returns {Uint32Array}
+     */
+    agent_ids() {
+        const ret = wasm.silbotapp_agent_ids(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Looks at the block from direction `(x, y, z)` (the view cube's faces), fitted to the free view.
+     * @param {number} x
+     * @param {number} y
+     * @param {number} z
+     */
+    look_from(x, y, z) {
+        wasm.silbotapp_look_from(this.__wbg_ptr, x, y, z);
+    }
+    /**
+     * Embed mode: the wheel scrolls the host page (Ctrl + wheel zooms), and clicks place no funnel.
+     * @param {boolean} on
+     */
+    set_embed(on) {
+        wasm.silbotapp_set_embed(this.__wbg_ptr, on);
+    }
+    /**
+     * Playback speed: a number (simulated seconds per second) or `turn:<seconds>` (four beats per
+     * round of a discrete scheduler).
+     * @param {string} value
+     */
+    set_speed(value) {
+        const ptr0 = passStringToWasm0(value, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.silbotapp_set_speed(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
+     * Log lines since the last call, as a JSON array.
+     * @returns {string}
+     */
+    take_logs() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.silbotapp_take_logs(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
     }
 }
 
@@ -366,19 +786,14 @@ async function __wbg_load(module, imports) {
 function __wbg_get_imports() {
     const imports = {};
     imports.wbg = {};
+    imports.wbg.__wbg_addEventListener_84ae3eac6e15480a = function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
+        arg0.addEventListener(getStringFromWasm0(arg1, arg2), arg3, arg4);
+    }, arguments) };
     imports.wbg.__wbg_addEventListener_90e553fdce254421 = function() { return handleError(function (arg0, arg1, arg2, arg3) {
         arg0.addEventListener(getStringFromWasm0(arg1, arg2), arg3);
     }, arguments) };
     imports.wbg.__wbg_add_9b5191a4a4f767dc = function() { return handleError(function (arg0, arg1, arg2) {
         arg0.add(getStringFromWasm0(arg1, arg2));
-    }, arguments) };
-    imports.wbg.__wbg_altKey_c33c03aed82e4275 = function(arg0) {
-        const ret = arg0.altKey;
-        return ret;
-    };
-    imports.wbg.__wbg_appendChild_8204974b7328bf98 = function() { return handleError(function (arg0, arg1) {
-        const ret = arg0.appendChild(arg1);
-        return ret;
     }, arguments) };
     imports.wbg.__wbg_attachShader_3d4eb6af9e3e7bd1 = function(arg0, arg1, arg2) {
         arg0.attachShader(arg1, arg2);
@@ -391,10 +806,6 @@ function __wbg_get_imports() {
     };
     imports.wbg.__wbg_blendFunc_c3b74be5a39c665f = function(arg0, arg1, arg2) {
         arg0.blendFunc(arg1 >>> 0, arg2 >>> 0);
-    };
-    imports.wbg.__wbg_body_942ea927546a04ba = function(arg0) {
-        const ret = arg0.body;
-        return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
     };
     imports.wbg.__wbg_bufferData_3261d3e1dd6fc903 = function(arg0, arg1, arg2, arg3) {
         arg0.bufferData(arg1 >>> 0, arg2, arg3 >>> 0);
@@ -417,10 +828,6 @@ function __wbg_get_imports() {
         const ret = arg0.call(arg1);
         return ret;
     }, arguments) };
-    imports.wbg.__wbg_checked_0591091c28a685f0 = function(arg0) {
-        const ret = arg0.checked;
-        return ret;
-    };
     imports.wbg.__wbg_classList_3fa995ef71da9e8e = function(arg0) {
         const ret = arg0.classList;
         return ret;
@@ -430,9 +837,6 @@ function __wbg_get_imports() {
     };
     imports.wbg.__wbg_clear_62b9037b892f6988 = function(arg0, arg1) {
         arg0.clear(arg1 >>> 0);
-    };
-    imports.wbg.__wbg_click_c52d7bdb3b6dc9c3 = function(arg0) {
-        arg0.click();
     };
     imports.wbg.__wbg_clientX_5eb380a5f1fec6fd = function(arg0) {
         const ret = arg0.clientX;
@@ -449,10 +853,6 @@ function __wbg_get_imports() {
         const ret = arg0.createBuffer();
         return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
     };
-    imports.wbg.__wbg_createElement_8c9931a732ee2fea = function() { return handleError(function (arg0, arg1, arg2) {
-        const ret = arg0.createElement(getStringFromWasm0(arg1, arg2));
-        return ret;
-    }, arguments) };
     imports.wbg.__wbg_createProgram_da203074cafb1038 = function(arg0) {
         const ret = arg0.createProgram();
         return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
@@ -461,15 +861,11 @@ function __wbg_get_imports() {
         const ret = arg0.createShader(arg1 >>> 0);
         return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
     };
-    imports.wbg.__wbg_createTextNode_42af1a9f21bb3360 = function(arg0, arg1, arg2) {
-        const ret = arg0.createTextNode(getStringFromWasm0(arg1, arg2));
-        return ret;
-    };
     imports.wbg.__wbg_createVertexArray_e435029ae2660efd = function(arg0) {
         const ret = arg0.createVertexArray();
         return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
     };
-    imports.wbg.__wbg_ctrlKey_1e826e468105ac11 = function(arg0) {
+    imports.wbg.__wbg_ctrlKey_cdbe8154dfb00d1f = function(arg0) {
         const ret = arg0.ctrlKey;
         return ret;
     };
@@ -493,14 +889,6 @@ function __wbg_get_imports() {
     imports.wbg.__wbg_disable_2702df5b5da5dd21 = function(arg0, arg1) {
         arg0.disable(arg1 >>> 0);
     };
-    imports.wbg.__wbg_documentElement_197a88c262a0aa27 = function(arg0) {
-        const ret = arg0.documentElement;
-        return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
-    };
-    imports.wbg.__wbg_document_d249400bd7bd996d = function(arg0) {
-        const ret = arg0.document;
-        return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
-    };
     imports.wbg.__wbg_drawElementsInstanced_f874e87d0b4e95e9 = function(arg0, arg1, arg2, arg3, arg4, arg5) {
         arg0.drawElementsInstanced(arg1 >>> 0, arg2, arg3 >>> 0, arg4, arg5);
     };
@@ -510,17 +898,6 @@ function __wbg_get_imports() {
     imports.wbg.__wbg_enable_51114837e05ee280 = function(arg0, arg1) {
         arg0.enable(arg1 >>> 0);
     };
-    imports.wbg.__wbg_encodeURIComponent_6f2a4577aed2d0dd = function(arg0, arg1) {
-        const ret = encodeURIComponent(getStringFromWasm0(arg0, arg1));
-        return ret;
-    };
-    imports.wbg.__wbg_getAttribute_ea5166be2deba45e = function(arg0, arg1, arg2, arg3) {
-        const ret = arg1.getAttribute(getStringFromWasm0(arg2, arg3));
-        var ptr1 = isLikeNone(ret) ? 0 : passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        var len1 = WASM_VECTOR_LEN;
-        getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
-        getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
-    };
     imports.wbg.__wbg_getBoundingClientRect_9073b0ff7574d76b = function(arg0) {
         const ret = arg0.getBoundingClientRect();
         return ret;
@@ -529,18 +906,6 @@ function __wbg_get_imports() {
         const ret = arg0.getContext(getStringFromWasm0(arg1, arg2), arg3);
         return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
     }, arguments) };
-    imports.wbg.__wbg_getElementById_f827f0d6648718a8 = function(arg0, arg1, arg2) {
-        const ret = arg0.getElementById(getStringFromWasm0(arg1, arg2));
-        return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
-    };
-    imports.wbg.__wbg_getHours_70451b8de3ce8638 = function(arg0) {
-        const ret = arg0.getHours();
-        return ret;
-    };
-    imports.wbg.__wbg_getMinutes_e793d718371e18f7 = function(arg0) {
-        const ret = arg0.getMinutes();
-        return ret;
-    };
     imports.wbg.__wbg_getProgramInfoLog_a998105a680059db = function(arg0, arg1, arg2) {
         const ret = arg1.getProgramInfoLog(arg2);
         var ptr1 = isLikeNone(ret) ? 0 : passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
@@ -550,10 +915,6 @@ function __wbg_get_imports() {
     };
     imports.wbg.__wbg_getProgramParameter_360f95ff07ac068d = function(arg0, arg1, arg2) {
         const ret = arg0.getProgramParameter(arg1, arg2 >>> 0);
-        return ret;
-    };
-    imports.wbg.__wbg_getSeconds_755197b634cca692 = function(arg0) {
-        const ret = arg0.getSeconds();
         return ret;
     };
     imports.wbg.__wbg_getShaderInfoLog_f59c3112acc6e039 = function(arg0, arg1, arg2) {
@@ -571,12 +932,8 @@ function __wbg_get_imports() {
         const ret = arg0.getUniformLocation(arg1, getStringFromWasm0(arg2, arg3));
         return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
     };
-    imports.wbg.__wbg_get_e27dfaeb6f46bd45 = function(arg0, arg1) {
-        const ret = arg0[arg1 >>> 0];
-        return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
-    };
-    imports.wbg.__wbg_hidden_44035768fde1148a = function(arg0) {
-        const ret = arg0.hidden;
+    imports.wbg.__wbg_height_838cee19ba8597db = function(arg0) {
+        const ret = arg0.height;
         return ret;
     };
     imports.wbg.__wbg_innerHeight_05f4225d754a7929 = function() { return handleError(function (arg0) {
@@ -587,76 +944,6 @@ function __wbg_get_imports() {
         const ret = arg0.innerWidth;
         return ret;
     }, arguments) };
-    imports.wbg.__wbg_instanceof_Element_0af65443936d5154 = function(arg0) {
-        let result;
-        try {
-            result = arg0 instanceof Element;
-        } catch (_) {
-            result = false;
-        }
-        const ret = result;
-        return ret;
-    };
-    imports.wbg.__wbg_instanceof_HtmlAnchorElement_1ff926b551076f86 = function(arg0) {
-        let result;
-        try {
-            result = arg0 instanceof HTMLAnchorElement;
-        } catch (_) {
-            result = false;
-        }
-        const ret = result;
-        return ret;
-    };
-    imports.wbg.__wbg_instanceof_HtmlButtonElement_0def6a01e66b1942 = function(arg0) {
-        let result;
-        try {
-            result = arg0 instanceof HTMLButtonElement;
-        } catch (_) {
-            result = false;
-        }
-        const ret = result;
-        return ret;
-    };
-    imports.wbg.__wbg_instanceof_HtmlCanvasElement_2ea67072a7624ac5 = function(arg0) {
-        let result;
-        try {
-            result = arg0 instanceof HTMLCanvasElement;
-        } catch (_) {
-            result = false;
-        }
-        const ret = result;
-        return ret;
-    };
-    imports.wbg.__wbg_instanceof_HtmlElement_51378c201250b16c = function(arg0) {
-        let result;
-        try {
-            result = arg0 instanceof HTMLElement;
-        } catch (_) {
-            result = false;
-        }
-        const ret = result;
-        return ret;
-    };
-    imports.wbg.__wbg_instanceof_HtmlInputElement_12d71bf2d15dd19e = function(arg0) {
-        let result;
-        try {
-            result = arg0 instanceof HTMLInputElement;
-        } catch (_) {
-            result = false;
-        }
-        const ret = result;
-        return ret;
-    };
-    imports.wbg.__wbg_instanceof_HtmlSelectElement_2ae72edd07bf938c = function(arg0) {
-        let result;
-        try {
-            result = arg0 instanceof HTMLSelectElement;
-        } catch (_) {
-            result = false;
-        }
-        const ret = result;
-        return ret;
-    };
     imports.wbg.__wbg_instanceof_WebGl2RenderingContext_2b6045efeb76568d = function(arg0) {
         let result;
         try {
@@ -677,17 +964,6 @@ function __wbg_get_imports() {
         const ret = result;
         return ret;
     };
-    imports.wbg.__wbg_is_c7481c65e7e5df9e = function(arg0, arg1) {
-        const ret = Object.is(arg0, arg1);
-        return ret;
-    };
-    imports.wbg.__wbg_key_7b5c6cb539be8e13 = function(arg0, arg1) {
-        const ret = arg1.key;
-        const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
-        getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
-    };
     imports.wbg.__wbg_left_e46801720267b66d = function(arg0) {
         const ret = arg0.left;
         return ret;
@@ -696,24 +972,8 @@ function __wbg_get_imports() {
         const ret = arg0.length;
         return ret;
     };
-    imports.wbg.__wbg_length_49b2ba67f0897e97 = function(arg0) {
-        const ret = arg0.length;
-        return ret;
-    };
     imports.wbg.__wbg_linkProgram_067ee06739bdde81 = function(arg0, arg1) {
         arg0.linkProgram(arg1);
-    };
-    imports.wbg.__wbg_localStorage_1406c99c39728187 = function() { return handleError(function (arg0) {
-        const ret = arg0.localStorage;
-        return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
-    }, arguments) };
-    imports.wbg.__wbg_metaKey_e1dd47d709a80ce5 = function(arg0) {
-        const ret = arg0.metaKey;
-        return ret;
-    };
-    imports.wbg.__wbg_new0_f788a2397c7ca929 = function() {
-        const ret = new Date();
-        return ret;
     };
     imports.wbg.__wbg_new_405e22f390576ce2 = function() {
         const ret = new Object();
@@ -765,42 +1025,14 @@ function __wbg_get_imports() {
     imports.wbg.__wbg_preventDefault_c2314fd813c02b3c = function(arg0) {
         arg0.preventDefault();
     };
-    imports.wbg.__wbg_querySelectorAll_40998fd748f057ef = function() { return handleError(function (arg0, arg1, arg2) {
-        const ret = arg0.querySelectorAll(getStringFromWasm0(arg1, arg2));
-        return ret;
-    }, arguments) };
-    imports.wbg.__wbg_random_3ad904d98382defe = function() {
-        const ret = Math.random();
-        return ret;
-    };
     imports.wbg.__wbg_releasePointerCapture_e950e66cb5438c50 = function() { return handleError(function (arg0, arg1) {
         arg0.releasePointerCapture(arg1);
-    }, arguments) };
-    imports.wbg.__wbg_removeAttribute_e419cd6726b4c62f = function() { return handleError(function (arg0, arg1, arg2) {
-        arg0.removeAttribute(getStringFromWasm0(arg1, arg2));
     }, arguments) };
     imports.wbg.__wbg_remove_282d941ca37d0c63 = function() { return handleError(function (arg0, arg1, arg2) {
         arg0.remove(getStringFromWasm0(arg1, arg2));
     }, arguments) };
-    imports.wbg.__wbg_requestAnimationFrame_d7fd890aaefc3246 = function() { return handleError(function (arg0, arg1) {
-        const ret = arg0.requestAnimationFrame(arg1);
-        return ret;
-    }, arguments) };
-    imports.wbg.__wbg_scrollHeight_6c5a5fc7dbce3f36 = function(arg0) {
-        const ret = arg0.scrollHeight;
-        return ret;
-    };
-    imports.wbg.__wbg_setAttribute_2704501201f15687 = function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
-        arg0.setAttribute(getStringFromWasm0(arg1, arg2), getStringFromWasm0(arg3, arg4));
-    }, arguments) };
-    imports.wbg.__wbg_setItem_212ecc915942ab0a = function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
-        arg0.setItem(getStringFromWasm0(arg1, arg2), getStringFromWasm0(arg3, arg4));
-    }, arguments) };
     imports.wbg.__wbg_setPointerCapture_c04dafaf4d00ffad = function() { return handleError(function (arg0, arg1) {
         arg0.setPointerCapture(arg1);
-    }, arguments) };
-    imports.wbg.__wbg_setProperty_f2cf326652b9a713 = function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
-        arg0.setProperty(getStringFromWasm0(arg1, arg2), getStringFromWasm0(arg3, arg4));
     }, arguments) };
     imports.wbg.__wbg_set_10bad9bee0e9c58b = function(arg0, arg1, arg2) {
         arg0.set(arg1, arg2 >>> 0);
@@ -809,41 +1041,11 @@ function __wbg_get_imports() {
         const ret = Reflect.set(arg0, arg1, arg2);
         return ret;
     }, arguments) };
-    imports.wbg.__wbg_setclassName_6bdd0705e646d028 = function(arg0, arg1, arg2) {
-        arg0.className = getStringFromWasm0(arg1, arg2);
-    };
-    imports.wbg.__wbg_setdisabled_009af811fd364956 = function(arg0, arg1) {
-        arg0.disabled = arg1 !== 0;
-    };
-    imports.wbg.__wbg_setdownload_2af133b91eb04665 = function(arg0, arg1, arg2) {
-        arg0.download = getStringFromWasm0(arg1, arg2);
-    };
     imports.wbg.__wbg_setheight_da683a33fa99843c = function(arg0, arg1) {
         arg0.height = arg1 >>> 0;
     };
-    imports.wbg.__wbg_sethidden_c9dddd5ae4b3314f = function(arg0, arg1) {
-        arg0.hidden = arg1 !== 0;
-    };
-    imports.wbg.__wbg_sethref_5d8095525d8737d4 = function(arg0, arg1, arg2) {
-        arg0.href = getStringFromWasm0(arg1, arg2);
-    };
-    imports.wbg.__wbg_setid_d1300d55a412791b = function(arg0, arg1, arg2) {
-        arg0.id = getStringFromWasm0(arg1, arg2);
-    };
-    imports.wbg.__wbg_setinnerHTML_31bde41f835786f7 = function(arg0, arg1, arg2) {
-        arg0.innerHTML = getStringFromWasm0(arg1, arg2);
-    };
-    imports.wbg.__wbg_setscrollTop_10fcb58772498965 = function(arg0, arg1) {
-        arg0.scrollTop = arg1;
-    };
-    imports.wbg.__wbg_settextContent_d29397f7b994d314 = function(arg0, arg1, arg2) {
-        arg0.textContent = arg1 === 0 ? undefined : getStringFromWasm0(arg1, arg2);
-    };
-    imports.wbg.__wbg_setvalue_6ad9ef6c692ea746 = function(arg0, arg1, arg2) {
-        arg0.value = getStringFromWasm0(arg1, arg2);
-    };
-    imports.wbg.__wbg_setvalue_f76614f551612e39 = function(arg0, arg1, arg2) {
-        arg0.value = getStringFromWasm0(arg1, arg2);
+    imports.wbg.__wbg_setpassive_57a5a4c4b00a7c62 = function(arg0, arg1) {
+        arg0.passive = arg1 !== 0;
     };
     imports.wbg.__wbg_setwidth_c5fed9f5e7f0b406 = function(arg0, arg1) {
         arg0.width = arg1 >>> 0;
@@ -871,40 +1073,10 @@ function __wbg_get_imports() {
         const ret = typeof window === 'undefined' ? null : window;
         return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
     };
-    imports.wbg.__wbg_style_fb30c14e5815805c = function(arg0) {
-        const ret = arg0.style;
-        return ret;
-    };
     imports.wbg.__wbg_subarray_fa0950d06c298557 = function(arg0, arg1, arg2) {
         const ret = arg0.subarray(arg1 >>> 0, arg2 >>> 0);
         return ret;
     };
-    imports.wbg.__wbg_tagName_b284ab9c1479c38d = function(arg0, arg1) {
-        const ret = arg1.tagName;
-        const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
-        getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
-    };
-    imports.wbg.__wbg_target_0a62d9d79a2a1ede = function(arg0) {
-        const ret = arg0.target;
-        return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
-    };
-    imports.wbg.__wbg_toDataURL_ca84be9d3afd64db = function() { return handleError(function (arg0, arg1, arg2, arg3) {
-        const ret = arg1.toDataURL(getStringFromWasm0(arg2, arg3));
-        const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
-        getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
-    }, arguments) };
-    imports.wbg.__wbg_toggle_b764823ee3836d0d = function() { return handleError(function (arg0, arg1, arg2, arg3) {
-        const ret = arg0.toggle(getStringFromWasm0(arg1, arg2), arg3 !== 0);
-        return ret;
-    }, arguments) };
-    imports.wbg.__wbg_toggle_eb55caf936454eda = function() { return handleError(function (arg0, arg1, arg2) {
-        const ret = arg0.toggle(getStringFromWasm0(arg1, arg2));
-        return ret;
-    }, arguments) };
     imports.wbg.__wbg_top_ec9fceb1f030f2ea = function(arg0) {
         const ret = arg0.top;
         return ret;
@@ -915,25 +1087,14 @@ function __wbg_get_imports() {
     imports.wbg.__wbg_uniform3f_c40bec60fca69774 = function(arg0, arg1, arg2, arg3, arg4) {
         arg0.uniform3f(arg1, arg2, arg3, arg4);
     };
+    imports.wbg.__wbg_uniform3fv_7d828b7c4c91138e = function(arg0, arg1, arg2, arg3) {
+        arg0.uniform3fv(arg1, getArrayF32FromWasm0(arg2, arg3));
+    };
     imports.wbg.__wbg_uniformMatrix4fv_e87383507ae75670 = function(arg0, arg1, arg2, arg3, arg4) {
         arg0.uniformMatrix4fv(arg1, arg2 !== 0, getArrayF32FromWasm0(arg3, arg4));
     };
     imports.wbg.__wbg_useProgram_9b2660f7bb210471 = function(arg0, arg1) {
         arg0.useProgram(arg1);
-    };
-    imports.wbg.__wbg_value_91cbf0dd3ab84c1e = function(arg0, arg1) {
-        const ret = arg1.value;
-        const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
-        getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
-    };
-    imports.wbg.__wbg_value_d2c3b815cdf98d46 = function(arg0, arg1) {
-        const ret = arg1.value;
-        const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
-        getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
     };
     imports.wbg.__wbg_vertexAttribDivisor_4d361d77ffb6d3ff = function(arg0, arg1, arg2) {
         arg0.vertexAttribDivisor(arg1 >>> 0, arg2 >>> 0);
@@ -943,6 +1104,10 @@ function __wbg_get_imports() {
     };
     imports.wbg.__wbg_viewport_e615e98f676f2d39 = function(arg0, arg1, arg2, arg3, arg4) {
         arg0.viewport(arg1, arg2, arg3, arg4);
+    };
+    imports.wbg.__wbg_width_5dde457d606ba683 = function(arg0) {
+        const ret = arg0.width;
+        return ret;
     };
     imports.wbg.__wbindgen_boolean_get = function(arg0) {
         const v = arg0;
@@ -958,24 +1123,16 @@ function __wbg_get_imports() {
         const ret = false;
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper154 = function(arg0, arg1, arg2) {
-        const ret = makeMutClosure(arg0, arg1, 8, __wbg_adapter_28);
+    imports.wbg.__wbindgen_closure_wrapper101 = function(arg0, arg1, arg2) {
+        const ret = makeMutClosure(arg0, arg1, 9, __wbg_adapter_26);
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper156 = function(arg0, arg1, arg2) {
-        const ret = makeMutClosure(arg0, arg1, 8, __wbg_adapter_28);
+    imports.wbg.__wbindgen_closure_wrapper103 = function(arg0, arg1, arg2) {
+        const ret = makeMutClosure(arg0, arg1, 9, __wbg_adapter_26);
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper160 = function(arg0, arg1, arg2) {
-        const ret = makeMutClosure(arg0, arg1, 8, __wbg_adapter_28);
-        return ret;
-    };
-    imports.wbg.__wbindgen_closure_wrapper162 = function(arg0, arg1, arg2) {
-        const ret = makeMutClosure(arg0, arg1, 8, __wbg_adapter_28);
-        return ret;
-    };
-    imports.wbg.__wbindgen_closure_wrapper199 = function(arg0, arg1, arg2) {
-        const ret = makeMutClosure(arg0, arg1, 8, __wbg_adapter_37);
+    imports.wbg.__wbindgen_closure_wrapper158 = function(arg0, arg1, arg2) {
+        const ret = makeMutClosure(arg0, arg1, 9, __wbg_adapter_26);
         return ret;
     };
     imports.wbg.__wbindgen_debug_string = function(arg0, arg1) {
@@ -1013,14 +1170,6 @@ function __wbg_get_imports() {
         getDataViewMemory0().setFloat64(arg0 + 8 * 1, isLikeNone(ret) ? 0 : ret, true);
         getDataViewMemory0().setInt32(arg0 + 4 * 0, !isLikeNone(ret), true);
     };
-    imports.wbg.__wbindgen_string_get = function(arg0, arg1) {
-        const obj = arg1;
-        const ret = typeof(obj) === 'string' ? obj : undefined;
-        var ptr1 = isLikeNone(ret) ? 0 : passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        var len1 = WASM_VECTOR_LEN;
-        getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
-        getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
-    };
     imports.wbg.__wbindgen_string_new = function(arg0, arg1) {
         const ret = getStringFromWasm0(arg0, arg1);
         return ret;
@@ -1041,6 +1190,7 @@ function __wbg_finalize_init(instance, module) {
     __wbg_init.__wbindgen_wasm_module = module;
     cachedDataViewMemory0 = null;
     cachedFloat32ArrayMemory0 = null;
+    cachedUint32ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;
 
 

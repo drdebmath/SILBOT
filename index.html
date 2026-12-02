@@ -2,222 +2,137 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>SILBOT — Programmable Matter Simulator</title>
-  <meta name="description" content="3D HCP lattice programmable matter simulator running Rust + WebGL2 in WebAssembly.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SILBOT Simulator</title>
+  <meta name="description" content="SILBOT: programmable matter filling a cavity on a 3D hexagonal close-packed lattice. A Rust core and WebGL2 scene running in your browser.">
   <script>
+    // Theme before first paint: "system" (default), "light" or "dark".
     (() => {
-      let t = "light";
-      try { t = localStorage.getItem("silbot-theme") || "light"; } catch {}
-      if (t === "dark") document.documentElement.dataset.theme = "dark";
+      let t = "system";
+      try { t = localStorage.getItem("silbot-theme") || "system"; } catch {}
+      if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
     })();
   </script>
+  <link rel="stylesheet" href="web/kit/tokens.css">
+  <link rel="stylesheet" href="web/kit/chrome.css">
   <link rel="stylesheet" href="web/styles.css">
 </head>
 <body>
-  <div id="canvas-container" aria-label="3D simulation canvas"></div>
+  <div id="stage">
+    <canvas id="canvas" aria-label="Simulation view: drag to orbit, right-drag to pan, scroll to zoom"></canvas>
+    <!-- Rings, arrows and labels projected from the 3D scene: crisp at any zoom. -->
+    <canvas id="overlay2d" aria-hidden="true"></canvas>
+  </div>
 
-  <!-- Top floating simulation toolbar -->
-  <header id="toolbar" class="panel keep" role="toolbar" aria-label="Simulation controls">
-    <div class="brand" title="SILBOT Rust/WebGL2">
-      <span class="brand-dot" aria-hidden="true"></span>
-      <span>SILBOT</span>
+  <!-- Toolbar -->
+  <div id="toolbar" class="panel keep" role="toolbar" aria-label="Simulation controls">
+    <div class="brand"><span data-icon="logo" data-size="20"></span><span>SILBOT</span></div>
+    <select id="algorithm" aria-label="Scenario" title="Scenario"></select>
+    <div class="divider"></div>
+    <button id="play" class="btn primary" title="Play (Space)" aria-label="Play"><span data-icon="play"></span><span class="label">Play</span></button>
+    <button id="step_event" class="btn" title="Step one tick (→)" aria-label="Step one tick"><span data-icon="stepEvent"></span></button>
+    <button id="step_time" class="btn" title="Step one second: 20 ticks (Shift + →)" aria-label="Step one second"><span data-icon="stepTime"></span></button>
+    <button id="reset" class="btn" title="Reset with current settings (R)" aria-label="Reset"><span data-icon="reset"></span><span class="label">Reset</span></button>
+    <select id="playback" aria-label="Playback speed" title="Simulated time per second"></select>
+    <div class="divider"></div>
+    <button id="autofill" class="btn" aria-pressed="false" title="Auto-fill: inject a particle into every funnel at the set interval (A)" aria-label="Auto-fill"><span data-icon="funnel"></span><span class="label">Auto-fill</span></button>
+    <button id="inject" class="btn" title="Inject one particle into every funnel (I)" aria-label="Inject one particle"><span data-icon="drop"></span></button>
+    <div class="divider"></div>
+    <button id="toggle_settings" class="btn" aria-pressed="true" title="Settings (S)" aria-label="Settings"><span data-icon="sliders"></span></button>
+    <button id="toggle_log" class="btn" aria-pressed="false" title="Event log (L)" aria-label="Event log"><span data-icon="list"></span></button>
+    <div class="divider"></div>
+    <a id="docs_link" class="btn" href="web/docs.html" title="How it works: interactive flowcharts of the simulator"><span data-icon="book"></span><span class="label">How it works</span></a>
+  </div>
+
+  <!-- Settings: the model, grouped by the assumption axes -->
+  <section id="settings" class="panel" aria-label="Settings">
+    <div class="panel-head">
+      <h2>Settings</h2>
+      <span class="spacer"></span>
+      <span id="dirty" class="badge warn" hidden title="The running simulation still uses the old settings">Reset to apply</span>
+      <button id="close_settings" class="btn small sheet-close" type="button" title="Close settings" aria-label="Close settings"><span data-icon="close" data-size="15"></span></button>
     </div>
-    <select id="preset" aria-label="Scenario preset" title="Scenario preset">
-      <option value="default">Default Cavity</option>
-      <option value="dual">Dual Funnel</option>
-      <option value="multi">3-Funnel Flow</option>
-      <option value="shaft">Fast Shaft (Solidify)</option>
-    </select>
-    <div class="divider"></div>
-    <button id="btn-play" class="btn primary" type="button" title="Play / Pause (Space)" aria-label="Play or pause">
-      <span class="ico" id="ico-play">⏸</span><span class="label" id="lbl-play">Pause</span>
-    </button>
-    <button id="btn-step" class="btn" type="button" title="Step one tick (→)" aria-label="Step one tick">
-      <span class="ico">⏭</span><span class="label">Step</span>
-    </button>
-    <button id="btn-autofill" class="btn accent-green" type="button" disabled title="Toggle automatic particle injection (A)" aria-label="Toggle auto-fill">
-      <span class="ico">⬇</span><span class="label" id="lbl-autofill">Auto-Fill</span>
-    </button>
-    <button id="btn-inject" class="btn" type="button" disabled title="Inject one particle per funnel (I)" aria-label="Inject one particle">
-      <span class="ico">+1</span>
-    </button>
-    <button id="btn-reset" class="btn" type="button" title="Reset simulation (R)" aria-label="Reset simulation">
-      <span class="ico">↺</span><span class="label">Reset</span>
-    </button>
-    <select id="speed" aria-label="Playback speed" title="Simulation speed multiplier">
-      <option value="0.25">0.25×</option>
-      <option value="1" selected>1×</option>
-      <option value="3">3×</option>
-      <option value="10">10×</option>
-      <option value="25">25×</option>
-      <option value="60">Max</option>
-    </select>
-    <div class="divider"></div>
-    <button id="btn-controls" class="btn" type="button" aria-pressed="true" title="View, cutaway & parameters (S)" aria-label="Controls and cutaway">
-      <span class="ico">⚙</span><span class="label">Controls</span>
-    </button>
-    <button id="btn-log" class="btn" type="button" aria-pressed="false" title="Event log (L)" aria-label="Event log">
-      <span class="ico">▤</span><span class="label">Log</span><span id="log-badge" class="badge" hidden>0</span>
-    </button>
-  </header>
+    <div id="settings_body" class="panel-body"></div>
+    <div class="panel-foot">
+      <span>Changes restart a new run.</span>
+      <button id="defaults" class="btn small outline">Defaults</button>
+    </div>
+  </section>
 
-  <!-- Compact live telemetry HUD -->
+  <!-- View options: how the scene is drawn (never part of the run) -->
+  <section id="view_panel" class="panel" aria-label="View options" hidden>
+    <div class="panel-head">
+      <h2>View</h2>
+      <span class="spacer"></span>
+      <button id="close_view" class="btn small" type="button" title="Close (O)" aria-label="Close view options"><span data-icon="close" data-size="15"></span></button>
+    </div>
+    <div id="view_body" class="panel-body"></div>
+  </section>
+
+  <!-- HUD -->
   <section id="hud" class="panel" aria-label="Simulation status" aria-live="polite">
-    <div class="hud-head">
-      <span class="hud-title">Cavity Fill</span>
-      <span id="hud-pct" class="hud-pct num">0.0%</span>
-    </div>
-    <div class="progress" aria-hidden="true"><div id="hud-bar"></div></div>
-    <div class="hud-grid">
-      <div class="hud-metric"><span class="k">Active</span><span id="agent-count" class="v num">0</span></div>
-      <div class="hud-metric"><span class="k">Solid</span><span id="sim-step" class="v num">0</span></div>
-      <div class="hud-metric hud-extra"><span class="k">Open</span><span id="cavity-rem" class="v num">1137</span></div>
-      <div class="hud-metric hud-extra"><span class="k">Funnels</span><span id="funnel-count" class="v num">0</span></div>
-      <div class="hud-metric hud-extra"><span class="k">Time</span><span id="sim-time" class="v num">0.0s</span></div>
-      <div class="hud-metric hud-extra"><span class="k">Frame</span><span id="perf-ms" class="v num">0.0ms</span></div>
-    </div>
-    <div id="hud-hint" class="hud-hint">Click purple top nodes to place a funnel.</div>
+    <div class="hud-row"><span class="k">Cavity filled</span><span id="hud_status" class="hud-status">Loading…</span></div>
+    <div id="hud_time" class="hud-time">0%</div>
+    <div class="hud-row"><span class="k">Particles</span><span class="v" id="hud_particles">0</span></div>
+    <div class="progress" aria-hidden="true"><div id="hud_bar"></div></div>
+    <div class="hud-row hud-extra"><span class="k" title="Simulated time, in seconds">Time</span><span class="v" id="hud_clock">0.0 s</span></div>
+    <div class="hud-row hud-extra"><span class="k" title="Particles that became wall">Solidified</span><span class="v" id="hud_solid">0</span></div>
+    <div class="hud-row hud-extra"><span class="k" title="Cavity cells still to fill">Open cells</span><span class="v" id="hud_open">0</span></div>
+    <div class="hud-row hud-extra"><span class="k" title="Funnels on the top rim; auto-fill injects through each">Funnels</span><span class="v" id="hud_funnels">0</span></div>
+    <div class="hud-row hud-extra" id="hud_rounds_row" hidden><span class="k" title="Rounds of the discrete scheduler, and how many particles were activated in all">Rounds · activations</span><span class="v" id="hud_rounds">0</span></div>
+    <div class="hud-row hud-extra" id="hud_holes_row" hidden><span class="k" title="Pillars of wall the cavity goes around">Holes</span><span class="v" id="hud_holes">0</span></div>
+    <div class="hud-row hud-extra" id="hud_components_row" hidden><span class="k" title="Connected bodies of particles; splits so far">Components · splits</span><span class="v" id="hud_components">0</span></div>
+    <div class="hud-row hud-extra" id="hud_circuits_row" hidden><span class="k" title="Circuits now, and beeps heard in all">Circuits · beeps</span><span class="v" id="hud_circuits">0</span></div>
+    <div class="hud-row hud-extra" id="hud_trapped_row" hidden><span class="k" title="Idle particles that no push can free; those the scan has solidified">Trapped · solidified</span><span class="v" id="hud_trapped">0</span></div>
+    <div id="hud_last" class="last-event hud-extra" hidden></div>
+    <div id="hud_perf" class="hud-perf hud-extra">—</div>
   </section>
 
-  <!-- Left controls & cutaway drawer (bottom sheet on phones) -->
-  <aside id="controls-drawer" class="panel drawer" aria-label="View, cutaway and parameters">
-    <div class="panel-head">
-      <h2>View &amp; Controls</h2>
-      <button id="close-controls" class="btn small icon-only" type="button" aria-label="Close controls">✕</button>
-    </div>
-    <div class="drawer-body">
-      <div class="section">
-        <div class="section-label">Structure Display</div>
-        <div id="view-mode" class="segmented" role="group" aria-label="Structure visibility mode">
-          <button type="button" class="seg active" data-mode="full">Full</button>
-          <button type="button" class="seg" data-mode="shell">Shell</button>
-          <button type="button" class="seg" data-mode="xray">X-Ray</button>
-          <button type="button" class="seg" data-mode="agents">Agents</button>
-        </div>
-        <label class="toggle-row">
-          <input type="checkbox" id="chk-cavity">
-          <span>Show unfilled cavity markers</span>
-        </label>
-      </div>
+  <!-- Inspector -->
+  <section id="inspector" class="panel" hidden aria-label="Selected particle"></section>
 
-      <div class="section">
-        <div class="section-head">
-          <span class="section-label">3D Cutaway Slice</span>
-          <button id="btn-slice-reset" class="link-btn" type="button">Reset</button>
-        </div>
-        <div class="slider-row">
-          <label for="slice-z">Depth Z</label>
-          <input id="slice-z" type="range" min="0" max="100" value="100">
-          <span id="slice-z-val" class="num val">100%</span>
-        </div>
-        <div class="slider-row">
-          <label for="slice-y">Height Y</label>
-          <input id="slice-y" type="range" min="0" max="100" value="100">
-          <span id="slice-y-val" class="num val">100%</span>
-        </div>
-        <div class="slider-row">
-          <label for="slice-x">Width X</label>
-          <input id="slice-x" type="range" min="0" max="100" value="100">
-          <span id="slice-x-val" class="num val">100%</span>
-        </div>
-      </div>
+  <!-- Legend -->
+  <div id="legend" class="panel" aria-label="Legend"></div>
 
-      <div class="section">
-        <div class="section-label">Parameters</div>
-        <div class="field-row">
-          <label for="inp-seed">RNG Seed</label>
-          <div class="seed-group">
-            <input id="inp-seed" type="number" min="1" max="4294967295" value="42">
-            <button id="btn-seed-rand" class="btn small" type="button" title="Randomize seed &amp; reset">🎲</button>
-          </div>
-        </div>
-        <div class="slider-row">
-          <label for="inp-spawn">Spawn Δt</label>
-          <input id="inp-spawn" type="range" min="5" max="100" value="30">
-          <span id="inp-spawn-val" class="num val">0.30s</span>
-        </div>
-        <div class="slider-row">
-          <label for="inp-speed">Agent Spd</label>
-          <input id="inp-speed" type="range" min="4" max="40" value="12">
-          <span id="inp-speed-val" class="num val">1.2×</span>
-        </div>
-      </div>
+  <!-- View cube: where the camera looks from -->
+  <div id="view_cube" class="panel" title="View cube: click a face to look from there" aria-label="View cube"><canvas id="view_cube_canvas"></canvas></div>
 
-      <div class="section actions-row">
-        <button id="btn-clear-funnels" class="btn small outline" type="button">Clear Funnels</button>
-        <button id="btn-reset-all" class="btn small outline danger-text" type="button">Clear All</button>
-      </div>
-    </div>
-  </aside>
+  <!-- View tools -->
+  <div id="tools" class="panel" role="toolbar" aria-label="View">
+    <button id="zoom_in" class="btn" title="Zoom in (+)" aria-label="Zoom in"><span data-icon="plus"></span></button>
+    <button id="zoom_out" class="btn" title="Zoom out (−)" aria-label="Zoom out"><span data-icon="minus"></span></button>
+    <button id="fit" class="btn" title="Fit the block in view (F)" aria-label="Fit the block in view"><span data-icon="fit"></span></button>
+    <button id="camera" class="btn" title="Next camera: corner, top, front, side (C; 1–4 pick one)" aria-label="Next camera"><span data-icon="compass"></span></button>
+    <button id="structure" class="btn" title="Structure: whole block, cavity walls, X-ray, particles only (V)" aria-label="Cycle the structure view"><span data-icon="cube"></span></button>
+    <button id="toggle_view" class="btn" aria-pressed="false" aria-controls="view_panel" title="View options: structure, cutaway, marks (O)" aria-label="View options"><span data-icon="layers"></span></button>
+    <button id="export" class="btn" title="Export and share" aria-label="Export and share" aria-haspopup="menu"><span data-icon="download"></span></button>
+    <button id="fullscreen" class="btn" title="Full screen (Shift + F)" aria-label="Full screen" aria-pressed="false"><span data-icon="fullscreen"></span></button>
+    <button id="theme" class="btn" title="Theme (T)" aria-label="Theme"><span data-icon="moon"></span></button>
+    <button id="help" class="btn" title="Help: keyboard shortcuts (?)" aria-label="Help: keyboard shortcuts"><span data-icon="help"></span></button>
+  </div>
 
-  <!-- Collapsible Event Log drawer -->
-  <aside id="log-drawer" class="panel drawer" hidden aria-label="Event log">
-    <div class="panel-head">
-      <h2>Event Log</h2>
-      <div class="head-actions">
-        <button id="btn-clear-log" class="link-btn" type="button">Clear</button>
-        <button id="close-log" class="btn small icon-only" type="button" aria-label="Close event log">✕</button>
-      </div>
-    </div>
-    <div id="event-log"></div>
-  </aside>
+  <div id="turn_caption" class="panel" role="status" aria-live="polite" hidden></div>
+  <div id="log_panel" class="panel side-panel" aria-label="Event log" hidden>
+    <div class="cap-head">Event log</div>
+    <ol id="log_list" class="log-list"></ol>
+  </div>
 
-  <!-- Floating Agent Inspector (click/tap any active agent) -->
-  <section id="inspector" class="panel" hidden aria-label="Selected agent inspector">
-    <div class="panel-head">
-      <div class="insp-title">
-        <span id="insp-swatch" class="swatch"></span>
-        <h3 id="insp-heading">Agent #0</h3>
-        <span id="insp-state" class="state-pill">CONTRACTED</span>
-      </div>
-      <button id="close-inspector" class="btn small icon-only" type="button" aria-label="Close inspector">✕</button>
-    </div>
-    <dl id="insp-dl" class="insp-grid"></dl>
-  </section>
+  <div id="export_menu" class="panel menu" role="menu" hidden>
+    <button class="btn" role="menuitem" data-export="png"><span data-icon="image"></span>Image of the view (PNG)</button>
+    <button class="btn" role="menuitem" data-export="json"><span data-icon="table"></span>Run configuration (JSON)</button>
+    <button class="btn" role="menuitem" data-export="link"><span data-icon="chain"></span>Copy link to this case</button>
+    <button class="btn" role="menuitem" data-export="embed"><span data-icon="code"></span>Embed in a web page…</button>
+  </div>
 
-  <!-- Bottom floating camera & view tools -->
-  <nav id="view-tools" class="panel" aria-label="Camera and view tools">
-    <button class="btn small cam-btn" data-cam="iso" type="button" title="Isometric view (1)">Iso</button>
-    <button class="btn small cam-btn" data-cam="top" type="button" title="Top-down view (2)">Top</button>
-    <button class="btn small cam-btn" data-cam="front" type="button" title="Front tunnel view (3)">Front</button>
-    <button class="btn small cam-btn" data-cam="side" type="button" title="Side cutaway view (4)">Side</button>
-    <div class="divider"></div>
-    <button id="btn-theme" class="btn small" type="button" title="Toggle light/dark theme (T)" aria-label="Toggle theme">◐</button>
-    <button id="btn-clean" class="btn small" type="button" title="Hide / show UI panels (H)" aria-label="Toggle clean view">👁</button>
-    <button id="btn-png" class="btn small" type="button" title="Save screenshot PNG (E)" aria-label="Export PNG">PNG</button>
-    <button id="btn-json" class="btn small" type="button" title="Download silbot-cli JSON config" aria-label="Export JSON">JSON</button>
-    <button id="btn-help" class="btn small" type="button" title="Shortcuts &amp; touch guide (?)" aria-label="Help">?</button>
-  </nav>
-
-  <!-- Clean-mode restore pill (visible only when UI is hidden with H) -->
-  <button id="btn-restore-ui" class="panel btn small" type="button" hidden>Show UI (H)</button>
-
-  <div id="hover-tip" hidden></div>
+  <div id="tip" hidden></div>
   <div id="toast" hidden role="status"></div>
 
-  <!-- Help & touch guide modal -->
-  <div id="help-modal" class="overlay" hidden>
-    <div class="panel dialog" role="dialog" aria-modal="true" aria-labelledby="help-title">
-      <div class="panel-head">
-        <h2 id="help-title">Controls &amp; Shortcuts</h2>
-        <button id="close-help" class="btn small icon-only" type="button" aria-label="Close help">✕</button>
-      </div>
-      <div class="keys">
-        <span class="combo"><kbd>Click / Tap</kbd></span><span>Purple top node: place or remove funnel · Agent: inspect</span>
-        <span class="combo"><kbd>Drag / 1-finger</kbd></span><span>Orbit 3D camera</span>
-        <span class="combo"><kbd>Right-drag / 2-finger</kbd></span><span>Pan &amp; pinch-zoom camera</span>
-        <span class="combo"><kbd>Space</kbd></span><span>Play / Pause simulation</span>
-        <span class="combo"><kbd>→</kbd></span><span>Step one tick</span>
-        <span class="combo"><kbd>A</kbd> / <kbd>I</kbd></span><span>Toggle Auto-Fill / Inject +1 particle</span>
-        <span class="combo"><kbd>R</kbd></span><span>Reset simulation</span>
-        <span class="combo"><kbd>1</kbd>–<kbd>4</kbd></span><span>Camera presets (Iso, Top, Front, Side)</span>
-        <span class="combo"><kbd>S</kbd> / <kbd>L</kbd></span><span>Toggle Controls / Event Log drawer</span>
-        <span class="combo"><kbd>T</kbd> / <kbd>H</kbd></span><span>Toggle Theme / Hide all panels</span>
-        <span class="combo"><kbd>E</kbd> / <kbd>Esc</kbd></span><span>Export PNG / Close inspector or modal</span>
-      </div>
-    </div>
+  <div id="loading" class="overlay plain">
+    <div class="panel dialog"><div class="loading"><span class="spinner"></span><span id="loading_text">Starting the Rust core…</span></div></div>
   </div>
+
+  <!-- Keyboard shortcuts: written by web/kit/shell.js from the same table the key handler reads. -->
+  <div id="shortcuts" class="overlay" hidden></div>
 
   <script type="module" src="web/app.js"></script>
 </body>

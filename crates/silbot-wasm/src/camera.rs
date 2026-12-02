@@ -21,6 +21,9 @@ pub struct OrbitCamera {
     pub near: f32,
     pub far: f32,
     pub aspect: f32,
+    /// Where the picture's centre sits, in NDC (`0, 0` is the middle of the canvas): the page moves
+    /// it to the middle of the area its panels leave free.
+    pub center_ndc: [f32; 2],
 }
 
 impl OrbitCamera {
@@ -37,6 +40,7 @@ impl OrbitCamera {
             near: 0.1,
             far: 1000.0,
             aspect: aspect.max(0.01),
+            center_ndc: [0.0, 0.0],
         };
         cam.apply_preset(block, CameraPreset::Iso);
         cam
@@ -78,7 +82,44 @@ impl OrbitCamera {
 
     #[must_use]
     pub fn proj_matrix(&self) -> Mat4 {
-        Mat4::perspective(self.fov_y_rad, self.aspect, self.near, self.far)
+        let mut proj = Mat4::perspective(self.fov_y_rad, self.aspect, self.near, self.far);
+        // Off-axis shift: clip.w is -z, so these two entries move every point by `center_ndc`.
+        proj.m[8] = -self.center_ndc[0];
+        proj.m[9] = -self.center_ndc[1];
+        proj
+    }
+
+    /// Looks at the target from direction `dir` (world space), keeping the distance.
+    pub fn look_from(&mut self, dir: Vec3) {
+        let d = dir.normalize();
+        if d.length() < 0.5 {
+            return;
+        }
+        self.phi = d.y.clamp(-1.0, 1.0).acos().clamp(0.02, PI - 0.02);
+        if d.x.abs() > 1e-4 || d.z.abs() > 1e-4 {
+            self.theta = d.x.atan2(d.z);
+        }
+    }
+
+    /// Looks at the middle of the box `min..max` from the present direction, from as near as keeps
+    /// the whole box inside the free part of the view (`free_w`, `free_h`: the share of the width
+    /// and of the height that no panel covers).
+    pub fn fit(&mut self, min: Vec3, max: Vec3, free_w: f32, free_h: f32) {
+        self.target = min.add(max).scale(0.5);
+        let bound = max.sub(min).length() * 0.5 + SPHERE_RADIUS;
+        let tan_v = (self.fov_y_rad * 0.5).tan();
+        let half_v = (tan_v * free_h.clamp(0.3, 1.0)).atan();
+        let half_h = (tan_v * self.aspect * free_w.clamp(0.3, 1.0)).atan();
+        self.radius = (bound / half_v.min(half_h).sin().max(0.05)).clamp(3.0, 200.0);
+    }
+
+    /// CSS pixels covered on screen by one world unit at `world`'s depth.
+    #[must_use]
+    pub fn pixels_per_unit(&self, world: [f32; 3], viewport_h: f32) -> f32 {
+        let eye = self.eye();
+        let forward = self.target.sub(eye).normalize();
+        let depth = Vec3::from_array(world).sub(eye).dot(forward).max(0.05);
+        viewport_h / (2.0 * depth * (self.fov_y_rad * 0.5).tan())
     }
 
     #[must_use]
@@ -99,8 +140,7 @@ impl OrbitCamera {
         let forward = self.target.sub(eye).normalize();
         let right = forward.cross(Vec3::new(0.0, 1.0, 0.0)).normalize();
         let up = right.cross(forward).normalize();
-        let world_per_px =
-            2.0 * self.radius * (self.fov_y_rad * 0.5).tan() / viewport_h.max(1.0);
+        let world_per_px = 2.0 * self.radius * (self.fov_y_rad * 0.5).tan() / viewport_h.max(1.0);
         self.target = self
             .target
             .sub(right.scale(dx * world_per_px))
@@ -228,9 +268,7 @@ pub fn pick_structure_node(
         } else if !include_inner {
             continue;
         }
-        if node.world[0] > clip_max[0]
-            || node.world[1] > clip_max[1]
-            || node.world[2] > clip_max[2]
+        if node.world[0] > clip_max[0] || node.world[1] > clip_max[1] || node.world[2] > clip_max[2]
         {
             continue;
         }

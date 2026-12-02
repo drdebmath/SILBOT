@@ -1,5 +1,13 @@
 //! GLSL ES 3.00 instanced PBR shader matching Three.js MeshStandardMaterial + FogExp2,
 //! with live 3D cutaway clipping planes and X-Ray alpha blending.
+//!
+//! Colours come from the page's design tokens: an instance whose `i_color.x` is negative names a
+//! slot of `u_palette` (`-(slot + 1)`), with `i_color.y` a brightness factor and `i_color.z` an
+//! emissive boost. The palette is a uniform, so a theme change re-colours the scene without
+//! re-uploading a single instance.
+
+/// Number of `u_palette` slots (see `scene::Slot`).
+pub const PALETTE_SLOTS: usize = 32;
 
 pub const VERTEX_SHADER: &str = r#"#version 300 es
 precision highp float;
@@ -17,12 +25,14 @@ layout(location = 6) in vec2 i_rough_metal;
 
 uniform mat4 u_view;
 uniform mat4 u_view_proj;
+uniform vec3 u_palette[32];
 
 out vec3 v_world_pos;
 out vec3 v_normal;
 out vec3 v_color;
 out vec2 v_rough_metal;
 out float v_fog_depth;
+out float v_emissive;
 
 vec3 quat_rotate(vec4 q, vec3 v) {
     vec3 t = 2.0 * cross(q.xyz, v);
@@ -35,7 +45,14 @@ void main() {
     vec3 inv_scaled_norm = a_norm / max(i_scale, vec3(0.001));
     v_normal = normalize(quat_rotate(i_quat, inv_scaled_norm));
     v_world_pos = world_pos;
-    v_color = i_color;
+    if (i_color.x < -0.5) {
+        int slot = clamp(int(-i_color.x - 0.5), 0, 31);
+        v_color = u_palette[slot] * i_color.y;
+        v_emissive = i_color.z;
+    } else {
+        v_color = i_color;
+        v_emissive = 0.0;
+    }
     v_rough_metal = i_rough_metal;
 
     vec4 mv_pos = u_view * vec4(world_pos, 1.0);
@@ -52,6 +69,7 @@ in vec3 v_normal;
 in vec3 v_color;
 in vec2 v_rough_metal;
 in float v_fog_depth;
+in float v_emissive;
 
 uniform vec3 u_camera_pos;
 uniform vec3 u_light_dir;
@@ -114,7 +132,7 @@ void main() {
     vec3 specular = (D * G * F) / max(4.0 * ndotv * ndotl, 0.001);
     specular *= (direct_intensity * PI) * ndotl;
 
-    vec3 color = ambient + diffuse + specular;
+    vec3 color = ambient + diffuse + specular + v_color * v_emissive;
 
     // Three.js FogExp2(color, 0.015)
     float d = u_fog_density * v_fog_depth;
