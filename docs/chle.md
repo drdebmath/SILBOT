@@ -313,7 +313,7 @@ does not complete in either order on this engine.
 ## 8. Reproducing
 
 ```sh
-cargo test --workspace                      # 64 tests: 31 planar, 7 push order and rounds, the rest 3D
+cargo test --workspace                      # 77 tests: 35 planar, 15 push order, chains and rounds, 2 CLI, the rest 3D
 cargo build --release -p silbot-cli         # builds target/release/silbot
 ./target/release/silbot presets
 ./target/release/silbot show ring6          # every particle's view and eligible move
@@ -323,7 +323,7 @@ cargo build --release -p silbot-cli         # builds target/release/silbot
 ./target/release/silbot sweep hex3-hole7 --seeds 1..100 --sched seq
 echo '{"planar": {"spec": "ring6", "sched": "seq", "seed": 1}}' | ./target/release/silbot run
 ./scripts/build-wasm.sh                     # web/pkg (Wasm)
-node scripts/check-wasm-parity.mjs          # native vs Wasm: 6 3D fixtures, 42/42 planar runs
+node scripts/check-wasm-parity.mjs          # native vs Wasm: 6 3D fixtures, 42/42 planar runs, entry-point checks
 node scripts/serve.mjs                      # open http://localhost:8000/web/planar.html
 ```
 
@@ -344,7 +344,8 @@ blocked contractions. The step limit stops after exactly N scheduler events
 (`step_limit_stops_after_exactly_n_events`); verdict `step-limit`.
 
 **Checked (2 Dec 2026, this repository).** `cargo test --workspace`: 64/64
-pass. The section 5 table reproduces in every cell (about two CPU-minutes for
+pass (77/77 after the review fixes of section 7, whose re-check against the
+fork's CLI is described there). The section 5 table reproduces in every cell (about two CPU-minutes for
 the whole table), the section 6 runs give the same output as the fork's CLI,
 and the rules were not changed. `scripts/check-wasm-parity.mjs` gives 42/42
 identical final statuses between the CLI and the Wasm engine. In headless
