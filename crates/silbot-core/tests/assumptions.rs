@@ -184,7 +184,8 @@ fn s27_orientation_models_frames_and_sensing() {
     for (model, expect_yaw0, expect_chi1, expect_z1) in [
         (OrientationModel::Full, true, true, true),
         (OrientationModel::Direction, true, false, true),
-        (OrientationModel::Chirality, false, true, false),
+        // Chirality: proper rotations only (chirality * z_sign == +1), so both signs occur.
+        (OrientationModel::Chirality, false, false, false),
         (OrientationModel::None, false, false, false),
     ] {
         let mut sim = Simulator::new(&SimConfig {
@@ -200,6 +201,13 @@ fn s27_orientation_models_frames_and_sensing() {
                 .spawn_agent_at(GridPos::new(i % 6, 4 + i / 6, 5))
                 .expect("spawn");
             let frame = sim.agent(id).unwrap().frame;
+            assert!(frame.yaw < 3, "yaw counts thirds of a turn");
+            if matches!(model, OrientationModel::Chirality) {
+                assert!(
+                    frame.is_proper_rotation(),
+                    "Chirality shares a handedness: {frame:?} must be a rotation"
+                );
+            }
             if expect_yaw0 {
                 assert_eq!(frame.yaw, 0, "{model:?} must preserve yaw == 0");
             }
@@ -342,8 +350,12 @@ fn s28_weak_async_conflicts_vs_strong_async_atomic() {
     });
     weak.spawn_agent_at(GridPos::new(5, 4, 5)).expect("w0");
     weak.spawn_agent_at(GridPos::new(7, 4, 5)).expect("w1");
+    // Tick 1: both particles look (a peer joins a lone pick) at the same configuration.
     let w_act = weak.step_discrete();
     assert_eq!(w_act, 2);
+    assert_eq!(weak.conflict_aborts(), 0, "a Look alone moves nothing");
+    // Tick 2: the pending moves are carried out; the second finds the target taken.
+    weak.step_discrete();
     assert_eq!(
         weak.conflict_aborts(),
         1,

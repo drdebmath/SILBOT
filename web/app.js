@@ -261,7 +261,7 @@ function syncSelection() {
   }
   memory.push(["Orientation", escapeHtml(d.orientation_note)]);
   // Its own frame: where its port 0 points, which way it counts its ports, and which side it calls ahead.
-  memory.push(["Port 0", d.frame.yaw ? `turned ${d.frame.yaw} × 60°` : "along +X"]);
+  memory.push(["Port 0", d.frame.yaw ? `turned ${d.frame.yaw} × 120°` : "along +X"]);
   memory.push(["Chirality", `<span class="chip">${icon(d.frame.chirality > 0 ? "rotl" : "rotr", 13)}${d.frame.chirality > 0 ? "counter-clockwise" : "clockwise"}</span>`]);
   memory.push(["Ahead", d.frame.z_sign > 0 ? "+Z" : "−Z"]);
   memory.push(["Talks", escapeHtml(d.communication_note)]);
@@ -626,7 +626,12 @@ function frame(ts) {
   requestAnimationFrame(frame);
 }
 function onEnded() {
-  toast("The cavity is filled: the run has ended");
+  // What ended the run, from the engine: "cavity filled" only when no cavity cell is left.
+  const now = JSON.parse(app.stats_json());
+  const left = now.remaining_cavity;
+  toast(now.end_reason === "cavity_filled"
+    ? "The cavity is filled: the run has ended"
+    : `The run has ended with ${plural(left, "cavity cell")} still empty: every funnel is blocked and every particle is trapped`);
   if (link.loop) setTimeout(() => { reset(); play(true); }, 1500);
 }
 

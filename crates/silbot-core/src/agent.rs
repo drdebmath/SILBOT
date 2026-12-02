@@ -68,9 +68,9 @@ pub struct Agent {
     /// Outgoing 1-byte messages across the 12 local HCP ports (S#29).
     pub outbox: [u8; HCP_NEIGHBOR_COUNT],
     /// Partition-set bitmask of beeps queued to fire on the next circuit round (S#29).
-    pub pending_beeps: u32,
+    pub pending_beeps: u64,
     /// Partition-set bitmask of beeps received on the most recent circuit round (S#29).
-    pub received_beeps: u32,
+    pub received_beeps: u64,
     /// `PushOrder::Outward`: the node this particle expands toward once the particle
     /// behind it is fully expanded toward it. Set when a push chain is planned.
     pub planned: Option<GridPos>,

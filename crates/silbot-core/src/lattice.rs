@@ -2,7 +2,7 @@
 //! target shape builders with hole analysis, and easing curves.
 //! Uses `libm` for transcendental functions so native and wasm32 stay bit-identical.
 
-use crate::config::{lattice, BlockConfig, GridPos, OrientationModel, ShapePreset};
+use crate::config::{lattice, BlockConfig, GridPos, OrientationModel, ShapePreset, MAX_GRID_CELLS};
 use crate::rng::Rng;
 use std::collections::VecDeque;
 
@@ -144,13 +144,26 @@ pub fn hcp_port_between(from: GridPos, to: GridPos) -> Option<usize> {
     neighbors.iter().position(|&n| n == to)
 }
 
-/// Per-particle local HCP coordinate frame (S#27).
+/// Per-particle local HCP coordinate frame (S#27): one of the 12 symmetries of the HCP
+/// neighbourhood (the point group D3h of an HCP site), as a permutation of the 12 ports.
+///
+/// The 12 neighbours of a site, with the 4 neighbours each of them has among the others, form
+/// a graph whose automorphism group has exactly 12 elements, and those are the same 12 at a
+/// site of an even layer and at a site of an odd layer (the layers are `ABAB` stacked; the
+/// `+Z` and `-Z` triads sit one above the other, and the odd layer's triads are the even
+/// layer's turned by 60°). So one port permutation per frame is a lattice symmetry wherever
+/// the particle stands, and the three fields below are its coordinates in that group:
+/// a rotation about the `Z` axis by `yaw` thirds of a turn (`yaw % 3`), composed with a
+/// vertical mirror when `chirality == -1` and with the horizontal mirror (`+Z` and `-Z`
+/// swapped) when `z_sign == -1`. A 60° turn is not a symmetry of this neighbourhood, so there
+/// is none. The frame has determinant `chirality * z_sign`: `+1` is a rotation, `-1` a
+/// reflection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LocalFrame {
-    /// Cyclic port rotation offset in the hexagonal plane (`0..6`).
+    /// Rotation about the `Z` axis in thirds of a turn (taken mod 3).
     pub yaw: u8,
-    /// In-plane handedness: `+1` (CCW, standard) or `-1` (CW, mirrored chirality).
+    /// `+1`, or `-1` for the vertical mirror (in-plane handedness reversed).
     pub chirality: i8,
     /// Out-of-plane hemisphere sign: `+1` (`+Z` forward) or `-1` (`-Z` forward).
     pub z_sign: i8,
@@ -173,13 +186,25 @@ impl LocalFrame {
         }
     }
 
-    /// Deterministically samples a local HCP frame consistent with `model`.
+    /// Whether this frame is a proper rotation (determinant `+1`), as `Chirality` requires.
+    #[must_use]
+    pub const fn is_proper_rotation(self) -> bool {
+        (self.chirality >= 0) == (self.z_sign >= 0)
+    }
+
+    /// Deterministically samples a local HCP frame consistent with `model`:
+    /// - `Full`: the identity.
+    /// - `Direction`: a common axis (`z_sign = +1`, `yaw = 0`) and a private handedness
+    ///   (`chirality` is `+1` or the vertical mirror `-1`).
+    /// - `Chirality`: a common handedness, so a proper rotation (determinant `+1`) of the 6
+    ///   there are: one of the 3 turns about `Z`, or such a turn after a half turn about a
+    ///   horizontal axis (`chirality = -1` together with `z_sign = -1`).
+    /// - `None`: any of the 12 symmetries.
     #[must_use]
     pub fn sample(model: OrientationModel, rng: &mut Rng) -> Self {
         match model {
             OrientationModel::Full => Self::identity(),
             OrientationModel::Direction => {
-                // Shared primary direction (yaw = 0, z_sign = +1), private chirality.
                 let chirality = if rng.next_sign() > 0 { 1 } else { -1 };
                 Self {
                     yaw: 0,
@@ -188,20 +213,18 @@ impl LocalFrame {
                 }
             }
             OrientationModel::Chirality => {
-                // Shared chirality (+1), private rotation and Z-hemisphere orientation.
                 #[allow(clippy::cast_possible_truncation)]
-                let yaw = rng.next_index(6) as u8;
-                let z_sign = if rng.next_sign() > 0 { 1 } else { -1 };
+                let yaw = rng.next_index(3) as u8;
+                let flipped = rng.next_sign() <= 0;
                 Self {
                     yaw,
-                    chirality: 1,
-                    z_sign,
+                    chirality: if flipped { -1 } else { 1 },
+                    z_sign: if flipped { -1 } else { 1 },
                 }
             }
             OrientationModel::None => {
-                // Fully disoriented: private rotation, chirality, and Z-hemisphere.
                 #[allow(clippy::cast_possible_truncation)]
-                let yaw = rng.next_index(6) as u8;
+                let yaw = rng.next_index(3) as u8;
                 let chirality = if rng.next_sign() > 0 { 1 } else { -1 };
                 let z_sign = if rng.next_sign() > 0 { 1 } else { -1 };
                 Self {
@@ -214,14 +237,21 @@ impl LocalFrame {
     }
 
     /// Maps a particle's local HCP port (`0..12`) to the canonical global HCP port (`0..12`).
+    ///
+    /// With `m = yaw % 3`: the in-plane ring port `p` goes to `2m + p` (mod 6), or to
+    /// `2m + 1 - p` under the vertical mirror (it reflects across the axis between two ring
+    /// ports); the `k`-th port of a `Z` triad goes to the `m + k`-th (mod 3), or the
+    /// `m - k`-th under the mirror, of the triad of the same hemisphere, or of the other one
+    /// when `z_sign == -1`.
     #[must_use]
     #[inline]
     pub const fn local_to_global_port(self, local_port: usize) -> usize {
-        let yaw = self.yaw as i32;
-        let chi = self.chirality as i32;
+        let m = (self.yaw % 3) as i32;
+        let mirrored = self.chirality < 0;
         if local_port < 6 {
             let p = local_port as i32;
-            (yaw + chi * p).rem_euclid(6) as usize
+            let g = if mirrored { 2 * m + 1 - p } else { 2 * m + p };
+            g.rem_euclid(6) as usize
         } else {
             let is_plus_z = local_port < 9;
             let k = if is_plus_z {
@@ -235,8 +265,8 @@ impl LocalFrame {
                 !is_plus_z
             };
             let base = if global_plus_z { 6 } else { 9 };
-            let idx = (yaw + chi * k).rem_euclid(3) as usize;
-            base + idx
+            let idx = if mirrored { m - k } else { m + k };
+            base + idx.rem_euclid(3) as usize
         }
     }
 
@@ -244,11 +274,12 @@ impl LocalFrame {
     #[must_use]
     #[inline]
     pub const fn global_to_local_port(self, global_port: usize) -> usize {
-        let yaw = self.yaw as i32;
-        let chi = self.chirality as i32;
+        let m = (self.yaw % 3) as i32;
+        let mirrored = self.chirality < 0;
         if global_port < 6 {
             let g = global_port as i32;
-            (chi * (g - yaw)).rem_euclid(6) as usize
+            let p = if mirrored { 2 * m + 1 - g } else { g - 2 * m };
+            p.rem_euclid(6) as usize
         } else {
             let is_plus_z = global_port < 9;
             let g_idx = if is_plus_z {
@@ -262,8 +293,8 @@ impl LocalFrame {
                 !is_plus_z
             };
             let base = if local_plus_z { 6 } else { 9 };
-            let idx = (chi * (g_idx - yaw)).rem_euclid(3) as usize;
-            base + idx
+            let k = if mirrored { m - g_idx } else { g_idx - m };
+            base + k.rem_euclid(3) as usize
         }
     }
 
@@ -430,8 +461,29 @@ pub struct ShapeAnalysis {
     pub is_simply_connected: bool,
 }
 
-/// Detects enclosed holes (both 3D voids and through-pillars / 2D enclosed rings)
-/// and tracks their boundary cavity cells deterministically.
+/// Ports of a site that stay in its constant-`y` plane: `+X`, `-X` and the two `+Z`/`-Z`
+/// neighbours of each triad that share its `y`. This is the HCP adjacency of the `(x, z)`
+/// slices that the through-hole search floods.
+const SLICE_XZ_PORTS: [usize; 6] = [0, 3, 6, 7, 9, 10];
+/// The in-plane hexagonal ring: the adjacency of a flat (single-`z`) shape.
+const RING_XY_PORTS: [usize; 6] = [0, 1, 2, 3, 4, 5];
+
+/// Detects enclosed holes and tracks their boundary cavity cells deterministically. Every
+/// adjacency is the 12-neighbour HCP adjacency (`hcp_neighbors`), never the 6-neighbour
+/// Cartesian one: two cavity cells that are HCP neighbours are one component, and the air
+/// outside the shape, the cavity components and the hole boundaries are all measured with it.
+///
+/// A hole is a group of non-cavity cells (HCP-adjacent to each other) that is
+/// - a *sealed void*: unreachable from the outside, so enclosed by the cavity on all sides; or
+/// - a *through hole*: enclosed within its `(x, z)` slice (a pillar, as in the ring and the
+///   multi-chamber shapes) **and** open to the outside above it and below it. A blind well,
+///   open at one end only and closed at the other by the cavity, is not a hole.
+///
+/// A flat shape (a single `z` layer) has the planar holes of its layer: the cells enclosed in
+/// the plane by the in-plane hexagonal ring adjacency.
+///
+/// A shape whose padded bounding box is over `MAX_GRID_CELLS` is not analysed for holes
+/// (`hole_count` is 0); `Simulator` refuses such a request before it gets here.
 #[must_use]
 pub fn analyze_shape_holes(cavity_cells: &[GridPos]) -> ShapeAnalysis {
     if cavity_cells.is_empty() {
@@ -445,296 +497,244 @@ pub fn analyze_shape_holes(cavity_cells: &[GridPos]) -> ShapeAnalysis {
         };
     }
 
-    let mut min_x = i32::MAX;
-    let mut min_y = i32::MAX;
-    let mut min_z = i32::MAX;
-    let mut max_x = i32::MIN;
-    let mut max_y = i32::MIN;
-    let mut max_z = i32::MIN;
+    let mut min = [i32::MAX; 3];
+    let mut max = [i32::MIN; 3];
     for &c in cavity_cells {
-        min_x = min_x.min(c.x);
-        min_y = min_y.min(c.y);
-        min_z = min_z.min(c.z);
-        max_x = max_x.max(c.x);
-        max_y = max_y.max(c.y);
-        max_z = max_z.max(c.z);
+        for (axis, v) in [c.x, c.y, c.z].into_iter().enumerate() {
+            min[axis] = min[axis].min(v);
+            max[axis] = max[axis].max(v);
+        }
     }
 
-    // Pad by 1 on all 6 faces so the exterior air forms one connected component.
-    let bx0 = min_x - 1;
-    let by0 = min_y - 1;
-    let bz0 = min_z - 1;
-    let sx = (max_x - min_x + 3) as usize;
-    let sy = (max_y - min_y + 3) as usize;
-    let sz = (max_z - min_z + 3) as usize;
+    // Pad by 1 on all faces so the exterior air forms one connected component.
+    let size: Vec<i64> = (0..3)
+        .map(|a| i64::from(max[a]) - i64::from(min[a]) + 3)
+        .collect();
+    let volume = size[0].saturating_mul(size[1]).saturating_mul(size[2]);
+    if volume > i64::try_from(MAX_GRID_CELLS).unwrap_or(i64::MAX) {
+        return analyze_shape_sparse(cavity_cells);
+    }
+    let (sx, sy, sz) = (size[0] as usize, size[1] as usize, size[2] as usize);
+    let (bx0, by0, bz0) = (min[0] - 1, min[1] - 1, min[2] - 1);
     let stride_y = sx;
     let stride_z = sx * sy;
     let total = stride_z * sz;
 
-    let idx_of = |x: i32, y: i32, z: i32| -> usize {
-        let lx = (x - bx0) as usize;
-        let ly = (y - by0) as usize;
-        let lz = (z - bz0) as usize;
-        lz * stride_z + ly * stride_y + lx
+    let pos_of = |i: usize| -> GridPos {
+        let lx = (i % sx) as i32;
+        let ly = ((i / sx) % sy) as i32;
+        let lz = (i / stride_z) as i32;
+        GridPos::new(bx0 + lx, by0 + ly, bz0 + lz)
+    };
+    // Index of `p` in the padded box, or `None` outside it.
+    let idx_of = |p: GridPos| -> Option<usize> {
+        let lx = i64::from(p.x) - i64::from(bx0);
+        let ly = i64::from(p.y) - i64::from(by0);
+        let lz = i64::from(p.z) - i64::from(bz0);
+        if lx < 0 || ly < 0 || lz < 0 || lx >= size[0] || ly >= size[1] || lz >= size[2] {
+            return None;
+        }
+        Some(lz as usize * stride_z + ly as usize * stride_y + lx as usize)
+    };
+    let is_interior = |i: usize| -> bool {
+        let lx = i % sx;
+        let ly = (i / sx) % sy;
+        let lz = i / stride_z;
+        (1..sx - 1).contains(&lx) && (1..sy - 1).contains(&ly) && (1..sz - 1).contains(&lz)
     };
 
     let mut is_cav = vec![false; total];
     let mut unique_cav = 0usize;
     for &c in cavity_cells {
-        let i = idx_of(c.x, c.y, c.z);
-        if !is_cav[i] {
-            is_cav[i] = true;
-            unique_cav += 1;
+        if let Some(i) = idx_of(c) {
+            if !is_cav[i] {
+                is_cav[i] = true;
+                unique_cav += 1;
+            }
         }
     }
 
-    // 1. Count connected components of the cavity itself (6-connected + HCP adjacency).
+    // 1. Connected components of the cavity itself (12-neighbour HCP adjacency).
     let mut cav_visited = vec![false; total];
     let mut cavity_components = 0usize;
-    let mut queue: VecDeque<(i32, i32, i32)> = VecDeque::new();
-    for z in min_z..=max_z {
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
-                let i = idx_of(x, y, z);
-                if !is_cav[i] || cav_visited[i] {
-                    continue;
-                }
-                cavity_components += 1;
-                cav_visited[i] = true;
-                queue.push_back((x, y, z));
-                while let Some((cx, cy, cz)) = queue.pop_front() {
-                    for (dx, dy, dz) in [
-                        (1, 0, 0),
-                        (-1, 0, 0),
-                        (0, 1, 0),
-                        (0, -1, 0),
-                        (0, 0, 1),
-                        (0, 0, -1),
-                    ] {
-                        let nx = cx + dx;
-                        let ny = cy + dy;
-                        let nz = cz + dz;
-                        if nx < min_x
-                            || nx > max_x
-                            || ny < min_y
-                            || ny > max_y
-                            || nz < min_z
-                            || nz > max_z
-                        {
-                            continue;
-                        }
-                        let ni = idx_of(nx, ny, nz);
-                        if is_cav[ni] && !cav_visited[ni] {
-                            cav_visited[ni] = true;
-                            queue.push_back((nx, ny, nz));
-                        }
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    for start in 0..total {
+        if !is_cav[start] || cav_visited[start] {
+            continue;
+        }
+        cavity_components += 1;
+        cav_visited[start] = true;
+        queue.push_back(start);
+        while let Some(i) = queue.pop_front() {
+            for n in hcp_neighbors(pos_of(i)) {
+                if let Some(ni) = idx_of(n) {
+                    if is_cav[ni] && !cav_visited[ni] {
+                        cav_visited[ni] = true;
+                        queue.push_back(ni);
                     }
                 }
             }
         }
     }
 
-    // 2. Mark hole cells:
-    //    (a) 3D enclosed voids unreachable from the padded 3D exterior.
-    //    (b) Planar/through-pillar holes: non-cavity cells unreachable from the 2D perimeter
-    //        within their (x, z) horizontal slice (for 3D or XZ shapes) or (x, y) slice
-    //        (for planar XY shapes).
-    let mut is_hole = vec![false; total];
+    // 2. Candidate hole cells.
+    let flat_xy = min[2] == max[2];
+    let mut in_s = vec![false; total];
+    let mut sealed = vec![false; total];
+    // Air outside the shape: the padded box's non-cavity cells reachable from its corner.
+    let mut ext3 = vec![false; total];
 
-    let is_flat_xy = min_z == max_z;
-    let is_flat_xz = min_y == max_y;
-
-    if is_flat_xy {
-        // 2D flood fill in the single z = min_z plane.
-        let mut ext = vec![false; sx * sy];
-        let mut q2: VecDeque<(usize, usize)> = VecDeque::new();
-        ext[0] = true;
-        q2.push_back((0, 0));
-        while let Some((lx, ly)) = q2.pop_front() {
-            for (dx, dy) in [(1isize, 0isize), (-1, 0), (0, 1), (0, -1)] {
-                let nx = lx as isize + dx;
-                let ny = ly as isize + dy;
-                if nx < 0 || ny < 0 || nx >= sx as isize || ny >= sy as isize {
-                    continue;
-                }
-                let (ux, uy) = (nx as usize, ny as usize);
-                let i2 = uy * sx + ux;
-                let i3 = stride_z + uy * stride_y + ux; // lz = 1 corresponds to min_z
-                if !ext[i2] && !is_cav[i3] {
-                    ext[i2] = true;
-                    q2.push_back((ux, uy));
+    if flat_xy {
+        // The single plane z = min z: flood the air of the plane over the in-plane ring adjacency.
+        let plane = |lx: usize, ly: usize| stride_z + ly * stride_y + lx; // lz = 1
+        let mut ext2 = vec![false; total];
+        let mut q: VecDeque<usize> = VecDeque::new();
+        ext2[plane(0, 0)] = true;
+        q.push_back(plane(0, 0));
+        while let Some(i) = q.pop_front() {
+            let nbrs = hcp_neighbors(pos_of(i));
+            for port in RING_XY_PORTS {
+                if let Some(ni) = idx_of(nbrs[port]) {
+                    if !ext2[ni] && !is_cav[ni] {
+                        ext2[ni] = true;
+                        q.push_back(ni);
+                    }
                 }
             }
         }
-        for ly in 1..(sy - 1) {
-            for lx in 1..(sx - 1) {
-                let i2 = ly * sx + lx;
-                let i3 = stride_z + ly * stride_y + lx;
-                if !is_cav[i3] && !ext[i2] {
-                    is_hole[i3] = true;
+        for ly in 1..sy - 1 {
+            for lx in 1..sx - 1 {
+                let i = plane(lx, ly);
+                if !is_cav[i] && !ext2[i] {
+                    in_s[i] = true;
+                    sealed[i] = true; // enclosed in its plane: a planar hole
                 }
             }
         }
     } else {
-        // (a) 3D exterior flood fill (catches completely sealed 3D bubbles/voids).
-        let mut ext3 = vec![false; total];
-        let mut q3: VecDeque<(usize, usize, usize)> = VecDeque::new();
+        // (a) The air outside the shape, over the 12-neighbour adjacency.
+        let mut q: VecDeque<usize> = VecDeque::new();
         ext3[0] = true;
-        q3.push_back((0, 0, 0));
-        while let Some((lx, ly, lz)) = q3.pop_front() {
-            for (dx, dy, dz) in [
-                (1isize, 0isize, 0isize),
-                (-1, 0, 0),
-                (0, 1, 0),
-                (0, -1, 0),
-                (0, 0, 1),
-                (0, 0, -1),
-            ] {
-                let nx = lx as isize + dx;
-                let ny = ly as isize + dy;
-                let nz = lz as isize + dz;
-                if nx < 0
-                    || ny < 0
-                    || nz < 0
-                    || nx >= sx as isize
-                    || ny >= sy as isize
-                    || nz >= sz as isize
-                {
-                    continue;
-                }
-                let (ux, uy, uz) = (nx as usize, ny as usize, nz as usize);
-                let ni = uz * stride_z + uy * stride_y + ux;
-                if !ext3[ni] && !is_cav[ni] {
-                    ext3[ni] = true;
-                    q3.push_back((ux, uy, uz));
-                }
-            }
-        }
-        for lz in 1..(sz - 1) {
-            for ly in 1..(sy - 1) {
-                for lx in 1..(sx - 1) {
-                    let i = lz * stride_z + ly * stride_y + lx;
-                    if !is_cav[i] && !ext3[i] {
-                        is_hole[i] = true;
+        q.push_back(0);
+        while let Some(i) = q.pop_front() {
+            for n in hcp_neighbors(pos_of(i)) {
+                if let Some(ni) = idx_of(n) {
+                    if !ext3[ni] && !is_cav[ni] {
+                        ext3[ni] = true;
+                        q.push_back(ni);
                     }
                 }
             }
         }
+        for i in 0..total {
+            if is_interior(i) && !is_cav[i] && !ext3[i] {
+                in_s[i] = true;
+                sealed[i] = true; // a sealed void
+            }
+        }
 
-        // (b) Horizontal (x, z) slice flood fill at every y-layer to detect through-pillars
-        //     (such as a ring/torus or multi-pillar chamber open at top/bottom).
-        for ly in 1..(sy - 1) {
+        // (b) Cells enclosed in their constant-y (x, z) slice (HCP adjacency within it):
+        //     pillars, which are holes only when the air reaches them above and below.
+        for ly in 1..sy - 1 {
+            let at = |lx: usize, lz: usize| lz * stride_z + ly * stride_y + lx;
             let mut ext2 = vec![false; sx * sz];
-            let mut q2: VecDeque<(usize, usize)> = VecDeque::new();
+            let mut q2: VecDeque<usize> = VecDeque::new();
             ext2[0] = true;
-            q2.push_back((0, 0));
-            while let Some((lx, lz)) = q2.pop_front() {
-                for (dx, dz) in [(1isize, 0isize), (-1, 0), (0, 1), (0, -1)] {
-                    let nx = lx as isize + dx;
-                    let nz = lz as isize + dz;
-                    if nx < 0 || nz < 0 || nx >= sx as isize || nz >= sz as isize {
-                        continue;
-                    }
-                    let (ux, uz) = (nx as usize, nz as usize);
-                    let i2 = uz * sx + ux;
-                    let i3 = uz * stride_z + ly * stride_y + ux;
-                    if !ext2[i2] && !is_cav[i3] {
-                        ext2[i2] = true;
-                        q2.push_back((ux, uz));
-                    }
-                }
-            }
-            for lz in 1..(sz - 1) {
-                for lx in 1..(sx - 1) {
-                    let i2 = lz * sx + lx;
-                    let i3 = lz * stride_z + ly * stride_y + lx;
-                    if !is_cav[i3] && !ext2[i2] {
-                        is_hole[i3] = true;
-                    }
-                }
-            }
-        }
-        let _ = is_flat_xz;
-    }
-
-    // 3. Group hole cells into connected hole components and collect hole_cells + hole_boundary_cells.
-    let mut hole_visited = vec![false; total];
-    let mut hole_count = 0usize;
-    let mut hole_cells = Vec::new();
-    let mut is_boundary = vec![false; total];
-
-    for lz in 1..(sz - 1) {
-        for ly in 1..(sy - 1) {
-            for lx in 1..(sx - 1) {
-                let i = lz * stride_z + ly * stride_y + lx;
-                if !is_hole[i] {
-                    continue;
-                }
-                let pos = GridPos::new(bx0 + lx as i32, by0 + ly as i32, bz0 + lz as i32);
-                hole_cells.push(pos);
-
-                // Mark 6-adjacent cavity cells as hole boundary cells.
-                for (dx, dy, dz) in [
-                    (1isize, 0isize, 0isize),
-                    (-1, 0, 0),
-                    (0, 1, 0),
-                    (0, -1, 0),
-                    (0, 0, 1),
-                    (0, 0, -1),
-                ] {
-                    let ux = (lx as isize + dx) as usize;
-                    let uy = (ly as isize + dy) as usize;
-                    let uz = (lz as isize + dz) as usize;
-                    let ni = uz * stride_z + uy * stride_y + ux;
-                    if is_cav[ni] {
-                        is_boundary[ni] = true;
-                    }
-                }
-
-                if !hole_visited[i] {
-                    hole_count += 1;
-                    hole_visited[i] = true;
-                    let mut q: VecDeque<(usize, usize, usize)> = VecDeque::new();
-                    q.push_back((lx, ly, lz));
-                    while let Some((cx, cy, cz)) = q.pop_front() {
-                        for (dx, dy, dz) in [
-                            (1isize, 0isize, 0isize),
-                            (-1, 0, 0),
-                            (0, 1, 0),
-                            (0, -1, 0),
-                            (0, 0, 1),
-                            (0, 0, -1),
-                        ] {
-                            let ux = (cx as isize + dx) as usize;
-                            let uy = (cy as isize + dy) as usize;
-                            let uz = (cz as isize + dz) as usize;
-                            let ni = uz * stride_z + uy * stride_y + ux;
-                            if is_hole[ni] && !hole_visited[ni] {
-                                hole_visited[ni] = true;
-                                q.push_back((ux, uy, uz));
-                            }
+            q2.push_back(at(0, 0));
+            while let Some(i) = q2.pop_front() {
+                let nbrs = hcp_neighbors(pos_of(i));
+                for port in SLICE_XZ_PORTS {
+                    if let Some(ni) = idx_of(nbrs[port]) {
+                        let (lx, lz) = (ni % sx, ni / stride_z);
+                        if !ext2[lz * sx + lx] && !is_cav[ni] {
+                            ext2[lz * sx + lx] = true;
+                            q2.push_back(ni);
                         }
                     }
                 }
             }
-        }
-    }
-
-    let mut hole_boundary_cells = Vec::new();
-    for lz in 1..(sz - 1) {
-        for ly in 1..(sy - 1) {
-            for lx in 1..(sx - 1) {
-                let i = lz * stride_z + ly * stride_y + lx;
-                if is_boundary[i] {
-                    hole_boundary_cells.push(GridPos::new(
-                        bx0 + lx as i32,
-                        by0 + ly as i32,
-                        bz0 + lz as i32,
-                    ));
+            for lz in 1..sz - 1 {
+                for lx in 1..sx - 1 {
+                    let i = at(lx, lz);
+                    if !is_cav[i] && !ext2[lz * sx + lx] {
+                        in_s[i] = true;
+                    }
                 }
             }
         }
     }
+
+    // 3. Group the candidates into components (HCP adjacency) and keep the holes: those
+    //    holding a sealed void or planar hole, and the pillars open above and below.
+    let mut is_hole = vec![false; total];
+    let mut seen = vec![false; total];
+    let mut hole_count = 0usize;
+    for start in 0..total {
+        if !in_s[start] || seen[start] {
+            continue;
+        }
+        let mut members = vec![start];
+        seen[start] = true;
+        let mut head = 0;
+        while head < members.len() {
+            let i = members[head];
+            head += 1;
+            for n in hcp_neighbors(pos_of(i)) {
+                if let Some(ni) = idx_of(n) {
+                    if in_s[ni] && !seen[ni] {
+                        seen[ni] = true;
+                        members.push(ni);
+                    }
+                }
+            }
+        }
+        let has_sealed = members.iter().any(|&i| sealed[i]);
+        let (mut open_above, mut open_below) = (false, false);
+        if !has_sealed && !flat_xy {
+            for &i in &members {
+                let c = pos_of(i);
+                for n in hcp_neighbors(c) {
+                    let Some(ni) = idx_of(n) else { continue };
+                    if in_s[ni] || is_cav[ni] || !ext3[ni] {
+                        continue;
+                    }
+                    if n.y > c.y {
+                        open_above = true;
+                    } else if n.y < c.y {
+                        open_below = true;
+                    }
+                }
+            }
+        }
+        if has_sealed || (open_above && open_below) {
+            hole_count += 1;
+            for &i in &members {
+                is_hole[i] = true;
+            }
+        }
+    }
+
+    // 4. Hole cells and the cavity cells touching them (HCP adjacency), in scan order.
+    let mut hole_cells = Vec::new();
+    let mut is_boundary = vec![false; total];
+    for (i, &hole) in is_hole.iter().enumerate() {
+        if !hole || !is_interior(i) {
+            continue;
+        }
+        let pos = pos_of(i);
+        hole_cells.push(pos);
+        for n in hcp_neighbors(pos) {
+            if let Some(ni) = idx_of(n) {
+                if is_cav[ni] {
+                    is_boundary[ni] = true;
+                }
+            }
+        }
+    }
+    let hole_boundary_cells: Vec<GridPos> = (0..total)
+        .filter(|&i| is_boundary[i] && is_interior(i))
+        .map(pos_of)
+        .collect();
 
     let is_simply_connected = cavity_components <= 1 && hole_count == 0;
     ShapeAnalysis {
@@ -744,5 +744,35 @@ pub fn analyze_shape_holes(cavity_cells: &[GridPos]) -> ShapeAnalysis {
         hole_cells,
         hole_boundary_cells,
         is_simply_connected,
+    }
+}
+
+/// The part of the analysis that needs no dense grid, for a shape too spread out to index:
+/// its cell count and its HCP components. Holes are not searched for.
+fn analyze_shape_sparse(cavity_cells: &[GridPos]) -> ShapeAnalysis {
+    let cells: std::collections::BTreeSet<GridPos> = cavity_cells.iter().copied().collect();
+    let mut seen: std::collections::BTreeSet<GridPos> = std::collections::BTreeSet::new();
+    let mut components = 0usize;
+    for &start in &cells {
+        if !seen.insert(start) {
+            continue;
+        }
+        components += 1;
+        let mut stack = vec![start];
+        while let Some(c) = stack.pop() {
+            for n in hcp_neighbors(c) {
+                if cells.contains(&n) && seen.insert(n) {
+                    stack.push(n);
+                }
+            }
+        }
+    }
+    ShapeAnalysis {
+        cavity_cell_count: cells.len(),
+        cavity_components: components,
+        hole_count: 0,
+        hole_cells: Vec::new(),
+        hole_boundary_cells: Vec::new(),
+        is_simply_connected: components <= 1,
     }
 }

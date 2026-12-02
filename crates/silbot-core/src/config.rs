@@ -365,6 +365,165 @@ impl SimConfig {
     }
 }
 
+// -----------------------------------------------------------------------------
+// Request validation (shared by the CLI, the headless WASM runner and the page)
+// -----------------------------------------------------------------------------
+
+/// Largest dense grid (padded bounding box, in cells) a simulator may allocate.
+pub const MAX_GRID_CELLS: u64 = 1_000_000;
+/// Largest block width, height or depth.
+pub const MAX_BLOCK_DIM: i32 = 1_024;
+/// Largest absolute coordinate of a cavity cell or a funnel.
+pub const MAX_COORD_ABS: i32 = 100_000;
+/// Most explicit cavity cells a request may list.
+pub const MAX_CAVITY_CELLS: usize = 1_000_000;
+/// Most funnels a request may place.
+pub const MAX_FUNNELS: usize = 1_024;
+
+/// Padding of `CellGrid::new` around the block and the cavity (x/z both sides, y low, y high).
+pub(crate) const GRID_PAD_XZ: i64 = 3;
+pub(crate) const GRID_PAD_Y_LOW: i64 = 3;
+pub(crate) const GRID_PAD_Y_HIGH: i64 = 6;
+
+/// Half-open bounding box `[min, max)` in `i64`, so no coordinate can overflow while it is measured.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Extent {
+    pub min: [i64; 3],
+    pub max: [i64; 3],
+}
+
+impl Extent {
+    /// The unpadded box of `block` (the origin corner to `(width, height, depth)`).
+    pub(crate) fn of_block(block: BlockConfig) -> Self {
+        Self {
+            min: [0; 3],
+            max: [
+                i64::from(block.width),
+                i64::from(block.height),
+                i64::from(block.depth),
+            ],
+        }
+    }
+
+    pub(crate) fn include_cell(&mut self, c: [i32; 3]) {
+        for (axis, v) in c.into_iter().enumerate() {
+            self.min[axis] = self.min[axis].min(i64::from(v));
+            self.max[axis] = self.max[axis].max(i64::from(v) + 1);
+        }
+    }
+
+    /// The box the grid allocates around this one (the padding of `CellGrid::new`).
+    pub(crate) fn padded(self) -> Self {
+        Self {
+            min: [
+                self.min[0] - GRID_PAD_XZ,
+                self.min[1] - GRID_PAD_Y_LOW,
+                self.min[2] - GRID_PAD_XZ,
+            ],
+            max: [
+                self.max[0] + GRID_PAD_XZ,
+                self.max[1] + GRID_PAD_Y_HIGH,
+                self.max[2] + GRID_PAD_XZ,
+            ],
+        }
+    }
+
+    /// Number of cells, or `None` when it exceeds `u64` (it never does for `i32` input).
+    pub(crate) fn volume(self) -> Option<u64> {
+        let mut v: u64 = 1;
+        for axis in 0..3 {
+            let size = u64::try_from((self.max[axis] - self.min[axis]).max(1)).ok()?;
+            v = v.checked_mul(size)?;
+        }
+        Some(v)
+    }
+
+    /// Extent after `Simulator::place_funnel_at_node` makes room for a funnel at `f`
+    /// (`CellGrid::ensure_contains`: 2 below and 3 above in x and z, 2 below and 5 above in y).
+    pub(crate) fn include_funnel(&mut self, f: [i32; 3]) {
+        let reach = [(2, 3), (2, 5), (2, 3)];
+        for (axis, v) in f.into_iter().enumerate() {
+            let (lo, hi) = reach[axis];
+            self.min[axis] = self.min[axis].min(i64::from(v) - lo);
+            self.max[axis] = self.max[axis].max(i64::from(v) + hi);
+        }
+    }
+}
+
+/// Checks a simulation request before anything is allocated: the block, the explicit cavity
+/// cells, the funnels and (when given) the step length. Returns the reason on refusal.
+///
+/// Refused: a block side outside `1..=MAX_BLOCK_DIM`; more than `MAX_CAVITY_CELLS` cavity cells or
+/// `MAX_FUNNELS` funnels; a cavity cell or funnel further than `MAX_COORD_ABS` from the origin; a
+/// padded grid (block, cavity and funnels, as the simulator allocates it) over `MAX_GRID_CELLS`
+/// cells, which also covers `i32` overflow of the padded bounds; a `dt` that is not finite and
+/// positive.
+///
+/// # Errors
+/// Returns a message naming the first limit the request breaks.
+pub fn validate_request(
+    config: &SimConfig,
+    funnels: &[GridPos],
+    dt: Option<f64>,
+) -> Result<(), String> {
+    if let Some(dt) = dt {
+        if !(dt.is_finite() && dt > 0.0) {
+            return Err(format!("dt must be a finite positive number, got {dt}"));
+        }
+    }
+    let b = config.block;
+    for (name, side) in [("width", b.width), ("height", b.height), ("depth", b.depth)] {
+        if !(1..=MAX_BLOCK_DIM).contains(&side) {
+            return Err(format!(
+                "block {name} must be between 1 and {MAX_BLOCK_DIM}, got {side}"
+            ));
+        }
+    }
+    if funnels.len() > MAX_FUNNELS {
+        return Err(format!(
+            "at most {MAX_FUNNELS} funnels are allowed, got {}",
+            funnels.len()
+        ));
+    }
+    let mut extent = Extent::of_block(b);
+    if let Some(cells) = &config.cavity_cells {
+        if cells.len() > MAX_CAVITY_CELLS {
+            return Err(format!(
+                "at most {MAX_CAVITY_CELLS} cavity cells are allowed, got {}",
+                cells.len()
+            ));
+        }
+        for &c in cells {
+            if c.iter()
+                .any(|v| v.unsigned_abs() > MAX_COORD_ABS.unsigned_abs())
+            {
+                return Err(format!(
+                    "cavity cell {c:?} is further than {MAX_COORD_ABS} from the origin"
+                ));
+            }
+            extent.include_cell(c);
+        }
+    }
+    for f in funnels {
+        let c = [f.x, f.y, f.z];
+        if c.iter()
+            .any(|v| v.unsigned_abs() > MAX_COORD_ABS.unsigned_abs())
+        {
+            return Err(format!(
+                "funnel {c:?} is further than {MAX_COORD_ABS} from the origin"
+            ));
+        }
+        extent.include_funnel(c);
+    }
+    match extent.padded().volume() {
+        Some(v) if v <= MAX_GRID_CELLS => Ok(()),
+        Some(v) => Err(format!(
+            "the grid would hold {v} cells (limit {MAX_GRID_CELLS}): shrink the block, the cavity or the funnel spread"
+        )),
+        None => Err("the grid size overflows".to_owned()),
+    }
+}
+
 /// Built-in demonstration scenarios for the interactive simulator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Preset {

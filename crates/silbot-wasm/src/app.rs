@@ -17,13 +17,14 @@ use crate::scene::{
 };
 use crate::shaders::PALETTE_SLOTS;
 use serde_json::{json, Map, Value};
+use silbot_core::config::validate_request;
 use silbot_core::lattice::grid_to_world;
 use silbot_core::{
     hcp_neighbors, AgentState, AlgorithmMode, CommunicationModel, ConnectivityPolicy, GridPos,
     OrientationModel, Preset, SchedulerMode, ShapePreset, SimConfig, Simulator, SolidNode,
 };
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::prelude::*;
@@ -231,6 +232,9 @@ fn build_config(settings: &Map<String, Value>) -> Result<(SimConfig, Preset), St
     if preset_cfg.cavity_cells.is_some() {
         cfg.cavity_cells = preset_cfg.cavity_cells;
     }
+    // The same bounds as the CLI and the headless runner: a settings object that names an
+    // impossible block is an error shown to the reader, not an allocation.
+    validate_request(&cfg, &[], None).map_err(|e| format!("settings: {e}"))?;
     Ok((cfg, preset))
 }
 
@@ -255,6 +259,19 @@ impl AppState {
     fn finished(&self) -> bool {
         self.sim.is_complete()
             || (self.sim.remaining_cavity_cells() == 0 && self.sim.active_agent_count() == 0)
+    }
+
+    /// Why the run ended: `cavity_filled` when no cavity cell is left, `stalled` when the run
+    /// completed with cavity cells still empty (every funnel blocked and every particle trapped,
+    /// so the rest solidified where it stood), `running` before the end.
+    fn end_reason(&self) -> &'static str {
+        if !self.finished() {
+            "running"
+        } else if self.sim.remaining_cavity_cells() == 0 {
+            "cavity_filled"
+        } else {
+            "stalled"
+        }
     }
 
     fn state_name(&self) -> &'static str {
@@ -292,7 +309,7 @@ impl AppState {
         let keep_funnels = keep_funnels && same_cavity;
         self.cfg = cfg;
         self.preset = preset;
-        self.sim = Simulator::new(&self.cfg);
+        self.sim = Simulator::try_new(&self.cfg).map_err(|e| format!("settings: {e}"))?;
         self.solid_nodes = self.sim.build_structure();
         self.solid_bounds = Aabb::from_nodes(&self.solid_nodes);
         let (outer, inner) = pack_structure(&self.solid_nodes);
@@ -1448,6 +1465,7 @@ impl AppState {
             "state": self.state_name(),
             "playing": self.playing,
             "ended": self.ended,
+            "end_reason": self.end_reason(),
             "dirty": self.dirty,
             "pristine": self.pristine(),
             "discrete": is_discrete(&self.sim),
@@ -1530,55 +1548,82 @@ fn label_components(sim: &Simulator) -> HashMap<u32, usize> {
     component
 }
 
-/// Circuits as tubes along the bonds between neighbouring particles. A bond takes the colour of
-/// the smallest circuit that holds both of its ends; a circuit that carried a beep glows.
+/// Circuits as tubes along the bonded pin edges the core reports (`CircuitSummary::bonds`): a
+/// tube joins two particles only where a pin of one is wired to the matching pin of the other.
+/// Particles that merely share a circuit through a partition set are not joined. A circuit that
+/// carried a beep glows. Several pins between one pair are drawn side by side.
 fn pack_circuit_bonds(sim: &Simulator, shown: &[(u32, [f32; 3])], out: &mut Vec<f32>) {
     let circuits = sim.last_circuits();
     if circuits.is_empty() || shown.len() > 1200 {
         return;
     }
-    // Per particle: the circuits it belongs to, smallest first.
-    let mut order: Vec<usize> = (0..circuits.len()).collect();
-    order.sort_by_key(|&i| (circuits[i].member_agents.len(), circuits[i].id));
-    let mut member_of: HashMap<u32, Vec<usize>> = HashMap::new();
-    for &i in &order {
-        for &id in &circuits[i].member_agents {
-            member_of.entry(id).or_default().push(i);
+    let pos_of: HashMap<u32, [f32; 3]> = shown.iter().copied().collect();
+    // Per pair of particles: the circuits (by index) that bond them, one entry per pin.
+    let mut by_pair: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+    for (i, circuit) in circuits.iter().enumerate() {
+        for bond in &circuit.bonds {
+            by_pair.entry((bond.from, bond.to)).or_default().push(i);
         }
     }
-    let mut at: HashMap<GridPos, u32> = HashMap::new();
-    for (id, a) in sim.active_agent_entries() {
-        at.insert(a.pos(), id);
-    }
-    let pos_of: HashMap<u32, [f32; 3]> = shown.iter().copied().collect();
-    for (id, a) in sim.active_agent_entries() {
-        let Some(mine) = member_of.get(&id) else {
+    for ((a, b), pins) in by_pair {
+        let (Some(&from), Some(&to)) = (pos_of.get(&a), pos_of.get(&b)) else {
             continue;
         };
-        for n in hcp_neighbors(a.pos()) {
-            let Some(&other) = at.get(&n) else { continue };
-            if other <= id {
-                continue;
-            }
-            let Some(theirs) = member_of.get(&other) else {
-                continue;
-            };
-            let Some(&shared) = mine.iter().find(|c| theirs.contains(c)) else {
-                continue;
-            };
-            let (Some(&from), Some(&to)) = (pos_of.get(&id), pos_of.get(&other)) else {
-                continue;
-            };
-            let circuit = &circuits[shared];
+        let count = pins.len();
+        let side = side_axis(from, to);
+        for (n, &i) in pins.iter().enumerate() {
+            let circuit = &circuits[i];
             let glow = if circuit.beeped { 1.0 } else { 0.0 };
+            #[allow(clippy::cast_precision_loss)]
+            let shift = (n as f32 - (count as f32 - 1.0) / 2.0) * 0.1;
+            let (radius, f, t) = if count == 1 {
+                (0.11, from, to)
+            } else {
+                (
+                    0.05,
+                    [
+                        from[0] + side[0] * shift,
+                        from[1] + side[1] * shift,
+                        from[2] + side[2] * shift,
+                    ],
+                    [
+                        to[0] + side[0] * shift,
+                        to[1] + side[1] * shift,
+                        to[2] + side[2] * shift,
+                    ],
+                )
+            };
             push_tube(
                 out,
-                from,
-                to,
-                0.11,
+                f,
+                t,
+                radius,
                 tint(Slot::light(circuit.id as usize), 1.0, glow),
             );
         }
+    }
+}
+
+/// A unit vector across the bond `from`→`to`, to lay parallel tubes side by side.
+fn side_axis(from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
+    let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    // Cross with the vertical axis, or with +X when the bond itself is nearly vertical.
+    let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let helper = if d[1].abs() > 0.9 * length {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let c = [
+        d[1] * helper[2] - d[2] * helper[1],
+        d[2] * helper[0] - d[0] * helper[2],
+        d[0] * helper[1] - d[1] * helper[0],
+    ];
+    let len = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+    if len < 1e-6 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [c[0] / len, c[1] / len, c[2] / len]
     }
 }
 
@@ -2379,4 +2424,64 @@ pub fn mount_app(canvas: HtmlCanvasElement, seed_opt: Option<u32>) -> Result<Sil
         state,
         _listeners: listeners,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use silbot_core::{CommunicationModel, PinConfigPolicy, SimConfig};
+
+    fn settings(extra: Value) -> Map<String, Value> {
+        let mut m = default_settings();
+        if let Value::Object(e) = extra {
+            for (k, v) in e {
+                m.insert(k, v);
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn the_page_settings_are_bounded_like_the_cli() {
+        assert!(build_config(&settings(json!({}))).is_ok());
+        for bad in [
+            json!({"block": {"width": 2_000_000_000, "height": 5, "depth": 5}}),
+            json!({"block": {"width": -3, "height": 5, "depth": 5}}),
+            json!({"cavity_cells": [[2_000_000_000, 1, 1]]}),
+        ] {
+            assert!(
+                build_config(&settings(bad.clone())).is_err(),
+                "{bad} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn circuit_tubes_follow_the_bonded_pin_edges_only() {
+        let mut sim = Simulator::new(&SimConfig {
+            seed: 12,
+            communication: CommunicationModel::Circuits,
+            circuit_pins_per_edge: 2,
+            pin_policy: PinConfigPolicy::AllConnected,
+            ..SimConfig::default()
+        });
+        let mut shown = Vec::new();
+        for x in 5..8 {
+            let p = GridPos::new(x, 5, 5);
+            let id = sim.spawn_agent_at(p).expect("spawn");
+            shown.push((id, world_of(p)));
+        }
+        sim.step_communication();
+        // One circuit per pin index runs through all three particles (the ends share it), but
+        // only the two real bonds are drawn, two pins each.
+        let mut out = Vec::new();
+        pack_circuit_bonds(&sim, &shown, &mut out);
+        let tubes = out.len() / silbot_core::SPHERE_INSTANCE_FLOATS;
+        let bonds: usize = sim.last_circuits().iter().map(|c| c.bonds.len()).sum();
+        assert_eq!(bonds, 4);
+        assert_eq!(
+            tubes, bonds,
+            "one tube per bonded pin, none between the two ends"
+        );
+    }
 }

@@ -3,7 +3,7 @@
 //! All hot-path queries (`is_cavity`, `is_wall`, `occupant`, `visited`) compile
 //! down to a single bounds check and array index with zero hashing or heap allocation.
 
-use crate::config::{BlockConfig, GridPos};
+use crate::config::{BlockConfig, Extent, GridPos, MAX_GRID_CELLS};
 
 pub const NO_AGENT: u32 = u32::MAX;
 pub const INVALID_CELL: u32 = u32::MAX;
@@ -33,39 +33,45 @@ pub struct CellGrid {
 
 impl CellGrid {
     /// Constructs a padded dense grid covering `block` and all `cavity_cells`.
+    ///
+    /// # Panics
+    /// Panics when the grid would be larger than [`MAX_GRID_CELLS`]; validate the request with
+    /// [`crate::config::validate_request`] (or use [`Self::try_new`]) first.
     #[must_use]
     pub fn new(block: BlockConfig, cavity_cells: &[GridPos]) -> Self {
-        let mut min_x = 0;
-        let mut min_y = 0;
-        let mut min_z = 0;
-        let mut max_x = block.width;
-        let mut max_y = block.height;
-        let mut max_z = block.depth;
+        Self::try_new(block, cavity_cells).unwrap_or_else(|e| panic!("invalid grid: {e}"))
+    }
 
+    /// As [`Self::new`], but refuses a grid over [`MAX_GRID_CELLS`] cells instead of allocating it.
+    /// The bounds are measured in `i64`, so no coordinate can overflow while they are.
+    ///
+    /// # Errors
+    /// Returns the size the grid would have when it is over the limit.
+    pub fn try_new(block: BlockConfig, cavity_cells: &[GridPos]) -> Result<Self, String> {
+        let mut extent = Extent::of_block(block);
         for &c in cavity_cells {
-            min_x = min_x.min(c.x);
-            min_y = min_y.min(c.y);
-            min_z = min_z.min(c.z);
-            max_x = max_x.max(c.x + 1);
-            max_y = max_y.max(c.y + 1);
-            max_z = max_z.max(c.z + 1);
+            extent.include_cell([c.x, c.y, c.z]);
         }
-
         // Pad generously so neighbor probes (dx/dy/dz in -1..=1) and funnel feed
         // heights (y + 2) always land cleanly inside the dense array.
-        let pad_xz = 3;
-        let pad_y_low = 3;
-        let pad_y_high = 6;
-        min_x -= pad_xz;
-        min_y -= pad_y_low;
-        min_z -= pad_xz;
-        max_x += pad_xz;
-        max_y += pad_y_high;
-        max_z += pad_xz;
-
-        let size_x = (max_x - min_x).max(1);
-        let size_y = (max_y - min_y).max(1);
-        let size_z = (max_z - min_z).max(1);
+        let padded = extent.padded();
+        let volume = padded.volume().unwrap_or(u64::MAX);
+        if volume > MAX_GRID_CELLS {
+            return Err(format!(
+                "the grid would hold {volume} cells (limit {MAX_GRID_CELLS})"
+            ));
+        }
+        // The volume check bounds every side, so the casts below cannot truncate.
+        #[allow(clippy::cast_possible_truncation)]
+        let at = |axis: usize| {
+            (
+                padded.min[axis] as i32,
+                (padded.max[axis] - padded.min[axis]).max(1) as i32,
+            )
+        };
+        let (min_x, size_x) = at(0);
+        let (min_y, size_y) = at(1);
+        let (min_z, size_z) = at(2);
         let stride_y = size_x as usize;
         let stride_z = stride_y * (size_y as usize);
         let total = stride_z * (size_z as usize);
@@ -90,39 +96,68 @@ impl CellGrid {
         for &c in cavity_cells {
             grid.set_cavity(c.x, c.y, c.z);
         }
-        grid
+        Ok(grid)
     }
 
     /// Ensures `(x, y, z)` and its immediate neighborhood fit inside the grid,
     /// reallocating only if a dynamic funnel is placed outside initial bounds.
-    pub fn ensure_contains(&mut self, x: i32, y: i32, z: i32) {
-        let need_min_x = x - 2;
-        let need_max_x = x + 3;
-        let need_min_y = y - 2;
-        let need_max_y = y + 5;
-        let need_min_z = z - 2;
-        let need_max_z = z + 3;
+    /// Returns `false` (and changes nothing) when that would make the grid larger than
+    /// [`MAX_GRID_CELLS`].
+    pub fn ensure_contains(&mut self, x: i32, y: i32, z: i32) -> bool {
+        let need_min_x = i64::from(x) - 2;
+        let need_max_x = i64::from(x) + 3;
+        let need_min_y = i64::from(y) - 2;
+        let need_max_y = i64::from(y) + 5;
+        let need_min_z = i64::from(z) - 2;
+        let need_max_z = i64::from(z) + 3;
 
-        if need_min_x >= self.min_x
-            && need_max_x <= self.min_x + self.size_x
-            && need_min_y >= self.min_y
-            && need_max_y <= self.min_y + self.size_y
-            && need_min_z >= self.min_z
-            && need_max_z <= self.min_z + self.size_z
+        let (cur_min_x, cur_min_y, cur_min_z) = (
+            i64::from(self.min_x),
+            i64::from(self.min_y),
+            i64::from(self.min_z),
+        );
+        let cur_max_x = cur_min_x + i64::from(self.size_x);
+        let cur_max_y = cur_min_y + i64::from(self.size_y);
+        let cur_max_z = cur_min_z + i64::from(self.size_z);
+
+        if need_min_x >= cur_min_x
+            && need_max_x <= cur_max_x
+            && need_min_y >= cur_min_y
+            && need_max_y <= cur_max_y
+            && need_min_z >= cur_min_z
+            && need_max_z <= cur_max_z
         {
-            return;
+            return true;
         }
 
-        let new_min_x = self.min_x.min(need_min_x);
-        let new_min_y = self.min_y.min(need_min_y);
-        let new_min_z = self.min_z.min(need_min_z);
-        let new_max_x = (self.min_x + self.size_x).max(need_max_x);
-        let new_max_y = (self.min_y + self.size_y).max(need_max_y);
-        let new_max_z = (self.min_z + self.size_z).max(need_max_z);
-
-        let new_size_x = new_max_x - new_min_x;
-        let new_size_y = new_max_y - new_min_y;
-        let new_size_z = new_max_z - new_min_z;
+        let grown = Extent {
+            min: [
+                cur_min_x.min(need_min_x),
+                cur_min_y.min(need_min_y),
+                cur_min_z.min(need_min_z),
+            ],
+            max: [
+                cur_max_x.max(need_max_x),
+                cur_max_y.max(need_max_y),
+                cur_max_z.max(need_max_z),
+            ],
+        };
+        if grown.volume().is_none_or(|v| v > MAX_GRID_CELLS) {
+            return false;
+        }
+        // Bounded by the volume check above (each side is under MAX_GRID_CELLS).
+        #[allow(clippy::cast_possible_truncation)]
+        let (new_min_x, new_min_y, new_min_z) = (
+            grown.min[0] as i32,
+            grown.min[1] as i32,
+            grown.min[2] as i32,
+        );
+        #[allow(clippy::cast_possible_truncation)]
+        let (new_size_x, new_size_y, new_size_z) = (
+            (grown.max[0] - grown.min[0]) as i32,
+            (grown.max[1] - grown.min[1]) as i32,
+            (grown.max[2] - grown.min[2]) as i32,
+        );
         let new_stride_y = new_size_x as usize;
         let new_stride_z = new_stride_y * (new_size_y as usize);
         let total = new_stride_z * (new_size_z as usize);
@@ -161,6 +196,7 @@ impl CellGrid {
         self.occupant = new_occupant;
         self.visit_stamp = vec![0; total];
         self.visit_gen = 0;
+        true
     }
 
     #[inline]

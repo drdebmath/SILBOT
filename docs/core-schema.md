@@ -116,9 +116,11 @@ All fields on `SimConfig` use `#[serde(default)]` and default to parity-preservi
 | `push_order` | `"simultaneous"`, `"outward"` | `"simultaneous"` | Push-chain start order (section 4; from sohilthakur11/SILBOT-xx) |
 
 ### Headless CLI / WASM Extra Request Fields
+- `steps`, `trace_every`, `inject_steps`, `force_solidify_at_step`, `remove_funnels_at_step`: `u64`, so a request means the same on native and wasm32 (`steps` is clamped to `1..=200000`; `2^32` clamps, it does not wrap). `dt` must be finite and positive, then is clamped to `0.001..=1`.
+- `funnels`: absent means the default funnel; an explicit `[]` stays empty (a replay of a run whose funnels were removed).
 - `include_telemetry: Option<bool>`: forces emission of `telemetry` even under default assumptions.
-- `force_solidify_at_step: Option<usize>`: invokes `force_solidify_all()` on the specified step.
-- `remove_funnels_at_step: Option<usize>`: invokes `remove_funnels()` on the specified step.
+- `force_solidify_at_step: Option<u64>`: invokes `force_solidify_all()` on the specified step.
+- `remove_funnels_at_step: Option<u64>`: invokes `remove_funnels()` on the specified step.
 
 When all S#26–S#31 fields and `push_order` are at their defaults (and `include_telemetry`, `force_solidify_at_step`, `remove_funnels_at_step` are omitted), `telemetry` is omitted from the JSON output so all 6 parity fixtures stay bit-for-bit identical.
 
@@ -128,10 +130,10 @@ Returned by `Simulator::telemetry()` and included as `telemetry` in CLI/WASM JSO
 
 - **S#26:** `trapped_solidified_count`, `solidify_queue_len`, `simulation_complete`.
 - **S#27:** `orientation`.
-- **S#28:** `scheduler`, `scheduler_rounds`, `scheduler_activations`, `conflict_aborts`.
+- **S#28:** `scheduler`, `scheduler_rounds`, `scheduler_activations`, `scheduler_epochs`, `conflict_aborts`.
 - **S#29:** `communication`, `local_messages_delivered`, `circuit_count`, `circuit_beeps_sent`, `circuit_beeps_received`.
 - **S#30:** `memory`, `algorithm`, `random_decisions`.
-- **S#31:** `shape`, `hole_count`, `hole_cell_count`, `hole_boundary_count`, `is_simply_connected`, `connectivity`, `component_count`, `max_component_count`, `disconnection_events`, `connectivity_rejections`.
+- **S#31:** `shape`, `hole_count`, `hole_cell_count`, `hole_boundary_count`, `is_simply_connected`, `connectivity`, `component_count`, `max_component_count`, `disconnection_events`, `connectivity_rejections`, `endpoint_connected`.
 - **Push order and rounds:** `push_order`, `round_number`, `last_round` (`number`, `expanded`, `contracted`, `expanded_now`, `contracted_now`).
 
 ## 7. GPU Instance Layout (`frame.rs`)
@@ -142,3 +144,19 @@ Each sphere and funnel instance packs into 15 `f32` values (60 bytes):
 ## 8. The planar paper model (`planar/`)
 
 A separate model, not part of the 3D simulator: the SILBOT model of D'Angelo, D'Emidio, Das, Navarra and Prencipe (AAMAS 2020) on the triangular lattice, with Algorithms LESC and CHLE, adapted from sohilthakur11/SILBOT-xx. It has its own seeded generator (`planar::rng`, SplitMix64, as in the fork) so the recorded runs of `docs/chle.md` reproduce exactly. See `docs/chle.md` for the model, the rule-to-code map, the CLI and the runs that end outside Theorem 5.1's conclusion through the line-9 fallback (section 6).
+
+## 9. Request bounds and the audit corrections (2 Dec 2026)
+
+An independent audit found twelve defects; these are the rules that came out of it. Regression tests: `crates/silbot-core/tests/audit_fixes.rs`, `crates/silbot-core/src/audit_fix_tests.rs`, and the tests in `silbot-cli` and `silbot-wasm`. The six recorded 3D fixtures and the 42 planar tests are unchanged.
+
+- **Bounds (`config::validate_request`).** The CLI, the headless WASM runner, the page's settings (`build_config`) and `Simulator::try_new` apply one check before anything is allocated: block sides `1..=1024`, coordinates within `±100000`, at most `1,000,000` cavity cells, `1024` funnels, a padded grid of at most `1,000,000` cells, and a finite positive `dt`. `Simulator::new` panics on such a request; use `try_new` for untrusted input. `CellGrid` grows through `ensure_contains`, which refuses (and changes nothing) past the limit.
+- **One solidification.** `Simulator::solidify` is the only transition from active to wall. It refuses an already solidified particle, and under `connectivity = "connected"` a removal that would split the contact graph (counted in `connectivity_rejections`; the particle stays and is retried). An `EXPANDING` particle whose target has become a wall is retracted before the hand-off.
+- **Connectivity of every transition.** Under `connected`, solidifications, spawns (one that touches nothing is refused) and the whole batch of a `synchronous` round (or the earlier looks of a `weak_async` tick) are validated against the configuration they produce, together, not one move at a time. Under `may_disconnect` runs may disconnect; `endpoint_connected` records whether the final configuration is connected.
+- **Bonds are held cells.** Local messages and circuit bonds (`comm::held_bonds`) join particles through cells they hold (their node, and their target while expanding), never through a reservation. A reservation next to an isolated particle transmits nothing. `CircuitSummary::bonds` lists the bonded pin edges (`CircuitBond { from, to, global_port, pin }`); the page draws those, not shared membership.
+- **Trap detection mirrors the move rule.** `candidate_positions_for_trapped` uses the same candidate set as the move (the top-layer rule included).
+- **Frames are HCP symmetries.** `LocalFrame` is one of the 12 automorphisms of the HCP neighbourhood (`D3h`): `yaw` is `0..3` in steps of 120° (not 60°), `chirality` is the sign of the determinant, `z_sign` swaps the two hemispheres, and the same permutation holds on even and odd layers. `Direction` keeps one fixed axis; `Chirality` draws a rotation and a private handedness; `None` draws any of the 12.
+- **Discrete modes take HCP steps only.** `sequential`, `synchronous`, `weak_async` and `strong_async` move to one of the 12 neighbours (`lattice_step_ok`). The legacy diagonal falls stay in `continuous`.
+- **Epochs.** `scheduler_epochs` counts fair epochs (every particle activated at least once) separately from `scheduler_rounds` (ticks). `weak_async` looks in one tick and acts in a later one (`weak_pending`), so a move can be stale when it acts (`conflict_aborts`); `strong_async` stays atomic.
+- **Memory bounds.** `oblivious` clears the staged message bytes and `constant_bits(k)` keeps communication state within `k` bits at the end of every communication step. Pin partitions are `u64` masks: `isolated` numbers its sets `local_port * pins_per_edge + pin` (up to 48).
+- **Hole analysis uses HCP adjacency** (12 neighbours) for cavity components, the exterior flood and hole boundaries: a blind top-open well in a block is not a sealed void or a hole, and two HCP-adjacent cavity cells are one component.
+- **The page** reports the real end of a run (`end_reason`: `cavity_filled` when no cavity cell is left, `stalled` when the run completed with cells still empty) and the remaining cells.

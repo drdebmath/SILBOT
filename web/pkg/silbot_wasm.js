@@ -242,7 +242,8 @@ export function start_app(canvas, seed) {
  * matching `silbot-cli run` bit-for-bit.
  *
  * # Errors
- * Returns a JS error if `config_json` is malformed.
+ * Returns a JS error if `config_json` is malformed, or names a geometry or `dt` the core
+ * refuses (see `silbot_core::config::validate_request`).
  * @param {string} config_json
  * @returns {string}
  */
@@ -1405,7 +1406,7 @@ function __wbg_get_imports() {
         const ret = makeMutClosure(arg0, arg1, 9, __wbg_adapter_26);
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper162 = function(arg0, arg1, arg2) {
+    imports.wbg.__wbindgen_closure_wrapper155 = function(arg0, arg1, arg2) {
         const ret = makeMutClosure(arg0, arg1, 9, __wbg_adapter_26);
         return ret;
     };

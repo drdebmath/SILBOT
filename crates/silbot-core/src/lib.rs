@@ -19,7 +19,7 @@ pub mod sim;
 pub mod structure;
 
 pub use agent::{Agent, AgentPose, AgentState};
-pub use comm::{CircuitSummary, LocalNeighborView, PinConfigPolicy};
+pub use comm::{CircuitBond, CircuitSummary, LocalNeighborView, PinConfigPolicy};
 pub use config::{
     AlgorithmMode, BlockConfig, CommunicationModel, ConnectivityPolicy, GridPos, MemoryModel,
     OrientationModel, Preset, PushOrder, SchedulerMode, ShapePreset, SimConfig,

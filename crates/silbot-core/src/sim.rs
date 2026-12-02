@@ -16,9 +16,9 @@ use crate::comm::{
     LocalNeighborView,
 };
 use crate::config::{
-    AlgorithmMode, BlockConfig, CommunicationModel, ConnectivityPolicy, GridPos, MemoryModel,
-    OrientationModel, PinConfigPolicy, PushOrder, SchedulerMode, ShapePreset, SimConfig,
-    CHANNEL_COLORS,
+    validate_request, AlgorithmMode, BlockConfig, CommunicationModel, ConnectivityPolicy, GridPos,
+    MemoryModel, OrientationModel, PinConfigPolicy, PushOrder, SchedulerMode, ShapePreset,
+    SimConfig, CHANNEL_COLORS,
 };
 use crate::grid::{CellGrid, NO_AGENT};
 use crate::lattice::{
@@ -44,7 +44,7 @@ pub struct AgentInspection {
     pub color_hex: u32,
     pub frame: LocalFrame,
     pub mem_state: u16,
-    pub received_beeps: u32,
+    pub received_beeps: u64,
 }
 
 /// One completed round of the continuous mode: what happened in it and the particle
@@ -79,8 +79,14 @@ pub struct SimTelemetry {
     pub orientation: OrientationModel,
     // S#28: Scheduler
     pub scheduler: SchedulerMode,
+    /// Scheduler ticks (`step_discrete` calls that had something to run).
     pub scheduler_rounds: u64,
+    /// Particle activations (a `WeakAsync` activation is a Look; its Act comes a tick later).
     pub scheduler_activations: u64,
+    /// Completed epochs: every particle active at the time was activated at least once since
+    /// the last epoch ended. Counted apart from ticks: a tick activates a subset (`StrongAsync`,
+    /// `WeakAsync`) or one particle (`Sequential`), a `Synchronous` round completes one epoch.
+    pub scheduler_epochs: u64,
     pub conflict_aborts: u64,
     // S#29: Communication
     pub communication: CommunicationModel,
@@ -101,6 +107,9 @@ pub struct SimTelemetry {
     pub connectivity: ConnectivityPolicy,
     pub component_count: usize,
     pub max_component_count: usize,
+    /// Whether the configuration at this endpoint is connected (at most one component of the
+    /// contact graph). Under `MayDisconnect` a run may leave it disconnected; this records it.
+    pub endpoint_connected: bool,
     pub disconnection_events: u64,
     pub connectivity_rejections: u64,
     // Push chains and rounds (continuous mode; adapted from sohilthakur11/SILBOT-xx 113bd3a)
@@ -127,6 +136,11 @@ impl MoveTarget {
         GridPos::new(self.x, self.y, self.z)
     }
 }
+
+/// A hypothetical change to the particle configuration, for the connectivity checks:
+/// `(agent, Some(cell))` puts the agent on `cell` alone, `(agent, None)` takes it out of the
+/// contact graph (it solidifies).
+type Change = (u32, Option<GridPos>);
 
 /// Core SILBOT 3D lattice cavity-filling simulator.
 #[derive(Clone, Debug)]
@@ -174,6 +188,9 @@ pub struct Simulator {
     scheduler_activations: u64,
     conflict_aborts: u64,
     fair_epoch_done: Vec<bool>,
+    scheduler_epochs: u64,
+    /// `WeakAsync`: moves a particle has looked at (and not yet acted on), by particle id.
+    weak_pending: BTreeMap<u32, MoveTarget>,
 
     // --- S#29: Communication ---
     communication: CommunicationModel,
@@ -209,8 +226,27 @@ pub struct Simulator {
 
 impl Simulator {
     /// Creates a new simulator from `config`.
+    ///
+    /// # Panics
+    /// Panics when `config` breaks the limits of [`validate_request`] (an oversized block, a far
+    /// or too numerous cavity, a grid over `MAX_GRID_CELLS`). Check with `validate_request` (or
+    /// use [`Self::try_new`]) before building from untrusted input.
     #[must_use]
     pub fn new(config: &SimConfig) -> Self {
+        Self::try_new(config).unwrap_or_else(|e| panic!("invalid SimConfig: {e}"))
+    }
+
+    /// Creates a new simulator from `config`, or says which limit of [`validate_request`] it
+    /// breaks, before anything is allocated.
+    ///
+    /// # Errors
+    /// Returns the reason when the block, the cavity or the grid size is out of bounds.
+    pub fn try_new(config: &SimConfig) -> Result<Self, String> {
+        validate_request(config, &[], None)?;
+        Ok(Self::build(config))
+    }
+
+    fn build(config: &SimConfig) -> Self {
         let (cavity_cells, entry_nodes_count) = match &config.cavity_cells {
             Some(cells) if !cells.is_empty() => {
                 let mut entry = 0usize;
@@ -277,6 +313,8 @@ impl Simulator {
             scheduler_activations: 0,
             conflict_aborts: 0,
             fair_epoch_done: Vec::with_capacity(256),
+            scheduler_epochs: 0,
+            weak_pending: BTreeMap::new(),
 
             communication: config.communication,
             circuit_pins_per_edge: config.circuit_pins_per_edge.clamp(1, 4),
@@ -566,6 +604,7 @@ impl Simulator {
             scheduler: self.scheduler,
             scheduler_rounds: self.scheduler_rounds,
             scheduler_activations: self.scheduler_activations,
+            scheduler_epochs: self.scheduler_epochs,
             conflict_aborts: self.conflict_aborts,
             communication: self.communication,
             local_messages_delivered: self.local_messages_delivered,
@@ -583,6 +622,7 @@ impl Simulator {
             connectivity: self.connectivity,
             component_count,
             max_component_count,
+            endpoint_connected: component_count <= 1,
             disconnection_events: self.disconnection_events,
             connectivity_rejections: self.connectivity_rejections,
             push_order: self.push_order,
@@ -652,7 +692,17 @@ impl Simulator {
         agent_id: u32,
     ) -> Option<[LocalNeighborView; HCP_NEIGHBOR_COUNT]> {
         let agent = self.agents.get(agent_id as usize)?;
-        Some(sense_agent_neighbors(&self.grid, agent))
+        let mut view = sense_agent_neighbors(&self.grid, agent);
+        // The grid also shows a cell reserved for a planned move as occupied; a particle
+        // senses only what physically holds the cell.
+        for slot in &mut view {
+            if let Some(occ) = slot.occupant {
+                if !self.holds_cell(occ, slot.pos, &[]) {
+                    slot.occupant = None;
+                }
+            }
+        }
+        Some(view)
     }
 
     /// Stages a 1-byte outgoing message on `local_port` (`0..12`) of `agent_id` (S#29).
@@ -668,7 +718,7 @@ impl Simulator {
     }
 
     /// Queues circuit beep partition bits on `agent_id` for the next circuit round (S#29).
-    pub fn set_agent_pending_beeps(&mut self, agent_id: u32, mask: u32) -> bool {
+    pub fn set_agent_pending_beeps(&mut self, agent_id: u32, mask: u64) -> bool {
         let Some(agent) = self.agents.get_mut(agent_id as usize) else {
             return false;
         };
@@ -686,7 +736,9 @@ impl Simulator {
 
     /// Directly places a new particle at `pos` if unblocked (useful for tests & custom scenarios).
     pub fn spawn_agent_at(&mut self, pos: GridPos) -> Option<u32> {
-        self.grid.ensure_contains(pos.x, pos.y, pos.z);
+        if !self.grid.ensure_contains(pos.x, pos.y, pos.z) {
+            return None;
+        }
         let id = self.create_agent_at(pos.x, pos.y, pos.z)?;
         if !matches!(self.connectivity, ConnectivityPolicy::Unchecked) {
             self.refresh_connectivity_telemetry(false);
@@ -782,7 +834,9 @@ impl Simulator {
         if self.funnels.iter().any(|f| f.x == node.x && f.z == node.z) {
             return false;
         }
-        self.grid.ensure_contains(node.x, node.y, node.z);
+        if !self.grid.ensure_contains(node.x, node.y, node.z) {
+            return false;
+        }
         self.funnels.push(node);
         self.funnel_world
             .push(grid_to_world(node.x, node.y, node.z).to_f32());
@@ -854,7 +908,7 @@ impl Simulator {
     /// Scans active particles for a stranded/trapped idle particle and solidifies at most one
     /// (deepest lowest-`y` cavity particle first for determinism). Ported from PR #2 `scanForStrandedAgent`.
     pub fn scan_for_stranded_agent(&mut self) -> Option<u32> {
-        let mut best: Option<(bool, i32, u32)> = None;
+        let mut candidates: Vec<(bool, i32, u32)> = Vec::new();
         for &id in &self.active_ids {
             let a = &self.agents[id as usize];
             if !a.is_idle() || a.planned.is_some() {
@@ -864,21 +918,25 @@ impl Simulator {
                 continue;
             }
             let in_cavity = self.grid.is_cavity(a.x, a.y, a.z);
-            let candidate = (!in_cavity, a.y, id);
-            if best.is_none_or(|b| candidate < b) {
-                best = Some(candidate);
-            }
+            candidates.push((!in_cavity, a.y, id));
         }
+        candidates.sort_unstable();
 
-        let (_, _, stranded_id) = best?;
-        let pos = self.agents[stranded_id as usize].pos();
-        self.make_solid(stranded_id, true);
-        self.trapped_solidified_count += 1;
-        self.logs.push(format!(
-            "Stranded agent #{stranded_id} solidified at Grid({}, {}, {})",
-            pos.x, pos.y, pos.z
-        ));
-        Some(stranded_id)
+        // The first candidate whose solidification is allowed: under `Connected` a particle
+        // whose removal would split the configuration (a bridge) waits for the others.
+        for (_, _, stranded_id) in candidates {
+            let pos = self.agents[stranded_id as usize].pos();
+            if !self.solidify(stranded_id, true) {
+                continue;
+            }
+            self.trapped_solidified_count += 1;
+            self.logs.push(format!(
+                "Stranded agent #{stranded_id} solidified at Grid({}, {}, {})",
+                pos.x, pos.y, pos.z
+            ));
+            return Some(stranded_id);
+        }
+        None
     }
 
     /// Stops auto-fill and queues all remaining active agents bottom-up for gradual solidification
@@ -930,13 +988,31 @@ impl Simulator {
 
         let mut solidified_now = 0usize;
         if self.solidify_queue_interval <= 0.0 {
-            while let Some(id) = self.solidify_queue.pop_front() {
-                if self.agents[id as usize].state != AgentState::Solidified {
-                    self.make_solid(id, true);
-                    solidified_now += 1;
+            // Passes over the queue: a particle the connectivity policy refuses (a bridge)
+            // goes to the back and is tried again once the others have gone.
+            loop {
+                let mut progress = false;
+                for _ in 0..self.solidify_queue.len() {
+                    let Some(id) = self.solidify_queue.pop_front() else {
+                        break;
+                    };
+                    if self.agents[id as usize].state == AgentState::Solidified {
+                        continue;
+                    }
+                    if self.solidify(id, true) {
+                        solidified_now += 1;
+                        progress = true;
+                    } else {
+                        self.solidify_queue.push_back(id);
+                    }
+                }
+                if !progress || self.solidify_queue.is_empty() {
+                    break;
                 }
             }
-            self.is_force_solidifying = false;
+            if self.solidify_queue.is_empty() {
+                self.is_force_solidifying = false;
+            }
             return solidified_now;
         }
 
@@ -944,13 +1020,19 @@ impl Simulator {
         while self.solidify_queue_timer >= self.solidify_queue_interval {
             self.solidify_queue_timer -= self.solidify_queue_interval;
             let mut did_one = false;
-            while let Some(id) = self.solidify_queue.pop_front() {
-                if self.agents[id as usize].state != AgentState::Solidified {
-                    self.make_solid(id, true);
+            for _ in 0..self.solidify_queue.len() {
+                let Some(id) = self.solidify_queue.pop_front() else {
+                    break;
+                };
+                if self.agents[id as usize].state == AgentState::Solidified {
+                    continue;
+                }
+                if self.solidify(id, true) {
                     solidified_now += 1;
                     did_one = true;
                     break;
                 }
+                self.solidify_queue.push_back(id);
             }
             if !did_one {
                 break;
@@ -1031,7 +1113,16 @@ impl Simulator {
     /// (`docs/core-schema.md`, "Connectivity").
     #[must_use]
     pub fn count_particle_components(&self) -> usize {
-        self.count_particle_components_override(None)
+        self.count_components_with(&[])
+    }
+
+    /// As [`Self::count_particle_components`] with the move `(agent, from, to)` applied.
+    #[cfg(test)]
+    fn count_particle_components_override(&self, moved: Option<(u32, GridPos, GridPos)>) -> usize {
+        match moved {
+            Some((id, _, to)) => self.count_components_with(&[(id, Some(to))]),
+            None => self.count_components_with(&[]),
+        }
     }
 
     /// Returns `true` if moving `agent_id` to `target` does not increase the number of
@@ -1046,24 +1137,65 @@ impl Simulator {
         let Some(agent) = self.agents.get(agent_id as usize) else {
             return true;
         };
-        let old_pos = agent.pos();
-        if old_pos == target {
+        if agent.pos() == target {
             return true;
         }
-        let before = self.count_particle_components_override(None);
-        let after = self.count_particle_components_override(Some((agent_id, old_pos, target)));
+        self.changes_preserve_connectivity(&[(agent_id, Some(target))])
+    }
+
+    /// Returns `true` if the moves `(agent, target)` applied together (each agent then holds
+    /// only its target) do not increase the number of connected components. Used for the
+    /// simultaneous moves of a `Synchronous` round: the batch is judged as a whole, not
+    /// one move at a time against a configuration that no longer exists.
+    #[must_use]
+    pub fn moves_preserve_connectivity(&self, moves: &[(u32, GridPos)]) -> bool {
+        let changes: Vec<Change> = moves.iter().map(|&(id, to)| (id, Some(to))).collect();
+        self.changes_preserve_connectivity(&changes)
+    }
+
+    /// Returns `true` if taking `agent_id` out of the contact graph (it solidifies) does not
+    /// increase the number of connected components.
+    #[must_use]
+    pub fn solidify_preserves_connectivity(&self, agent_id: u32) -> bool {
+        self.changes_preserve_connectivity(&[(agent_id, None)])
+    }
+
+    /// Returns `true` if a new particle at `pos` would touch the current configuration, so
+    /// that spawning it does not add a component (always true for the first particle).
+    #[must_use]
+    pub fn spawn_preserves_connectivity(&self, pos: GridPos) -> bool {
+        let nbrs = hcp_neighbors(pos);
+        let mut any_live = false;
+        for &id in &self.active_ids {
+            if self.agents[id as usize].state == AgentState::Solidified {
+                continue;
+            }
+            any_live = true;
+            let (cells, n) = self.held_cells(id, &[]);
+            if cells[..n].iter().any(|&c| c == pos || nbrs.contains(&c)) {
+                return true;
+            }
+        }
+        !any_live
+    }
+
+    fn changes_preserve_connectivity(&self, changes: &[Change]) -> bool {
+        let before = self.count_components_with(&[]);
+        let after = self.count_components_with(changes);
         after <= before
     }
 
     /// The cells particle `id` physically holds: its node, and while it expands (or holds
     /// fully expanded) the node it expands into. A cell that is only reserved for a
-    /// planned move (`PushOrder::Outward`) is not held. `moved` is a hypothetical move of
-    /// `(agent, from, to)`: that agent holds only `to`.
-    fn held_cells(&self, id: u32, moved: Option<(u32, GridPos, GridPos)>) -> ([GridPos; 2], usize) {
-        if let Some((mid, _, new_p)) = moved {
-            if id == mid {
-                return ([new_p; 2], 1);
-            }
+    /// planned move (`PushOrder::Outward`) is not held. `changes` is a hypothetical set of
+    /// `(agent, Some(cell))` moves (that agent holds only `cell`) and `(agent, None)`
+    /// removals (it holds nothing).
+    fn held_cells(&self, id: u32, changes: &[Change]) -> ([GridPos; 2], usize) {
+        if let Some(&(_, to)) = changes.iter().find(|c| c.0 == id) {
+            return match to {
+                Some(p) => ([p; 2], 1),
+                None => ([GridPos::new(0, 0, 0); 2], 0),
+            };
         }
         let a = &self.agents[id as usize];
         let pos = a.pos();
@@ -1074,11 +1206,11 @@ impl Simulator {
         }
     }
 
-    fn holds_cell(&self, id: u32, cell: GridPos, moved: Option<(u32, GridPos, GridPos)>) -> bool {
+    fn holds_cell(&self, id: u32, cell: GridPos, changes: &[Change]) -> bool {
         if self.agents[id as usize].state == AgentState::Solidified {
             return false;
         }
-        let (cells, n) = self.held_cells(id, moved);
+        let (cells, n) = self.held_cells(id, changes);
         cells[..n].contains(&cell)
     }
 
@@ -1089,20 +1221,34 @@ impl Simulator {
     /// expanding into it), so each look-up is checked against what the occupant holds,
     /// and held cells the grid does not show are listed apart (`hidden`, usually empty).
     /// The count is the same as a search over held cells alone (`push_wave_tests`).
-    fn count_particle_components_override(&self, moved: Option<(u32, GridPos, GridPos)>) -> usize {
-        if self.active_ids.is_empty() {
+    ///
+    /// Only live particles count: a solidified one, or a stale entry of `active_ids` while
+    /// the continuous update is compacting it, is not a node.
+    fn count_components_with(&self, changes: &[Change]) -> usize {
+        let mut live: Vec<u32> = self
+            .active_ids
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.agents[id as usize].state != AgentState::Solidified
+                    && !changes.iter().any(|c| c.0 == id && c.1.is_none())
+            })
+            .collect();
+        live.sort_unstable();
+        live.dedup();
+        if live.is_empty() {
             return 0;
         }
-        if self.active_ids.len() == 1 {
+        if live.len() == 1 {
             return 1;
         }
 
         let mut hidden: Vec<(GridPos, u32)> = Vec::new();
-        for &u in &self.active_ids {
-            let (cells, n) = self.held_cells(u, moved);
+        for &u in &live {
+            let (cells, n) = self.held_cells(u, changes);
             for &c in &cells[..n] {
                 let occ = self.grid.occupant(c.x, c.y, c.z);
-                if occ == NO_AGENT || !self.holds_cell(occ, c, moved) {
+                if occ == NO_AGENT || !self.holds_cell(occ, c, changes) {
                     hidden.push((c, u));
                 }
             }
@@ -1124,13 +1270,13 @@ impl Simulator {
             }
         }
 
-        for &u in &self.active_ids {
-            let (cells, n) = self.held_cells(u, moved);
+        for &u in &live {
+            let (cells, n) = self.held_cells(u, changes);
             for &c in &cells[..n] {
                 let nbrs = hcp_neighbors(c);
                 for q in core::iter::once(c).chain(nbrs) {
                     let occ = self.grid.occupant(q.x, q.y, q.z);
-                    if occ != NO_AGENT && occ != u && self.holds_cell(occ, q, moved) {
+                    if occ != NO_AGENT && occ != u && self.holds_cell(occ, q, changes) {
                         join(&mut parent, u, occ);
                     }
                     for &(hc, h) in &hidden {
@@ -1144,7 +1290,7 @@ impl Simulator {
 
         let mut seen = vec![false; self.agents.len()];
         let mut components = 0usize;
-        for &u in &self.active_ids {
+        for &u in &live {
             let r = root(&mut parent, u) as usize;
             if !seen[r] {
                 seen[r] = true;
@@ -1175,18 +1321,15 @@ impl Simulator {
     /// overwriting manually staged `outbox`/`pending_beeps`.
     pub fn step_communication(&mut self) {
         match self.communication {
-            CommunicationModel::Implicit => {}
+            CommunicationModel::Implicit => return,
             CommunicationModel::Local => {
-                let delivered =
-                    exchange_local_messages(&self.grid, &mut self.agents, &self.active_ids);
+                let delivered = exchange_local_messages(&mut self.agents, &self.active_ids);
                 self.local_messages_delivered += delivered;
             }
             CommunicationModel::Circuits => {
-                let delivered =
-                    exchange_local_messages(&self.grid, &mut self.agents, &self.active_ids);
+                let delivered = exchange_local_messages(&mut self.agents, &self.active_ids);
                 self.local_messages_delivered += delivered;
                 let outcome = propagate_circuits(
-                    &self.grid,
                     &mut self.agents,
                     &self.active_ids,
                     self.circuit_pins_per_edge,
@@ -1196,6 +1339,22 @@ impl Simulator {
                 self.circuit_beeps_sent += outcome.beeps_sent;
                 self.circuit_beeps_received += outcome.beeps_received;
             }
+        }
+        self.drop_unbudgeted_comm_state();
+    }
+
+    /// Under a bounded memory model a staged message or beep is not state a particle may
+    /// keep: `Oblivious` keeps nothing between activations and `ConstantBits(k)` keeps only
+    /// its `k`-bit register (`mem_state`, masked), so the outgoing bytes and queued beeps
+    /// last for the one communication round that carries them. `Standard` keeps them.
+    fn drop_unbudgeted_comm_state(&mut self) {
+        if matches!(self.memory, MemoryModel::Standard) {
+            return;
+        }
+        for &id in &self.active_ids {
+            let a = &mut self.agents[id as usize];
+            a.outbox = [0; HCP_NEIGHBOR_COUNT];
+            a.pending_beeps = 0;
         }
     }
 
@@ -1226,10 +1385,10 @@ impl Simulator {
             }
             if matches!(self.communication, CommunicationModel::Circuits) && a.pending_beeps == 0 {
                 if blocked {
-                    a.pending_beeps |= 1u32 << 0; // Global congestion beep
+                    a.pending_beeps |= 1u64 << 0; // Global congestion beep
                 }
                 if on_hole_boundary {
-                    a.pending_beeps |= 1u32 << 1; // Planar hole-boundary beep
+                    a.pending_beeps |= 1u64 << 1; // Planar hole-boundary beep
                 }
             }
         }
@@ -1295,6 +1454,14 @@ impl Simulator {
     #[allow(clippy::cast_possible_truncation)]
     fn create_agent_at(&mut self, x: i32, y: i32, z: i32) -> Option<u32> {
         if self.is_node_blocked(x, y, z, NO_AGENT, false) {
+            return None;
+        }
+        // A spawn is an occupancy transition too: under `Connected` a new particle must touch
+        // the configuration (nothing is drawn from the generator for a refused spawn).
+        if matches!(self.connectivity, ConnectivityPolicy::Connected)
+            && !self.spawn_preserves_connectivity(GridPos::new(x, y, z))
+        {
+            self.connectivity_rejections += 1;
             return None;
         }
         // Preserve exact RNG draw order from JS: color, prefDirZ, prefDirX.
@@ -1610,7 +1777,7 @@ impl Simulator {
         };
         let Some(target) = target else {
             if !self.can_move_further_for_agent(&agent) {
-                self.make_solid(agent_id, true);
+                let _ = self.solidify(agent_id, true);
             }
             return false;
         };
@@ -1838,7 +2005,7 @@ impl Simulator {
         };
         let Some(target) = target else {
             if !self.can_move_further_for_agent(&agent) {
-                self.make_solid(agent_id, true);
+                let _ = self.solidify(agent_id, true);
             }
             return false;
         };
@@ -2182,7 +2349,18 @@ impl Simulator {
         None
     }
 
+    /// A step the lattice allows in the current scheduler: in the discrete model modes a
+    /// particle moves to one of its 12 HCP neighbours only. `Continuous` keeps the legacy
+    /// funnel and trench demo moves (parity fixtures), which are not all neighbours.
+    #[inline]
+    fn lattice_step_ok(&self, from: GridPos, to: GridPos) -> bool {
+        matches!(self.scheduler, SchedulerMode::Continuous) || hcp_port_between(from, to).is_some()
+    }
+
     fn target_allowed(&mut self, agent_id: u32, pos: GridPos, require_unoccupied: bool) -> bool {
+        if !self.lattice_step_ok(self.agents[agent_id as usize].pos(), pos) {
+            return false;
+        }
         if self.grid.is_wall(pos.x, pos.y, pos.z) {
             return false;
         }
@@ -2227,47 +2405,75 @@ impl Simulator {
         Some(candidates[0])
     }
 
-    /// Lists candidate neighbor coordinates an idle agent could potentially enter (for trapped check).
+    /// The cells an idle particle could enter by its own movement rule, ignoring who stands
+    /// on them: the exits `check_trapped` follows. It mirrors `find_move_target` and
+    /// `select_move_target` for the particle's layer and orientation, so a particle is
+    /// trapped exactly when the rule it moves by has no free exit:
+    /// - on the top layers (`y >= height - 2`) the rule is the falls plus the one trench
+    ///   (or `+z`) step, for a particle outside the cavity of any orientation and for a
+    ///   `Full` one inside it, and nothing else: a free neighbour beside it is no exit;
+    /// - below them, `Full` falls and walks the four horizontal neighbours, any other
+    ///   orientation uses its local ports;
+    /// - in the discrete modes only the 12 HCP neighbours count (`lattice_step_ok`).
     fn candidate_positions_for_trapped(&self, agent: &Agent) -> Vec<GridPos> {
         let mut out = Vec::with_capacity(12);
+        let pos = agent.pos();
         let in_cavity = self.grid.is_cavity(agent.x, agent.y, agent.z);
-
-        if !in_cavity && agent.y >= self.block.height - 2 {
-            for (dx, dy, dz) in DOWN_MOVES {
-                let p = GridPos::new(agent.x + dx, agent.y + dy, agent.z + dz);
-                if self.grid.is_cavity(p.x, p.y, p.z) {
-                    out.push(p);
+        let full = matches!(self.orientation, OrientationModel::Full);
+        let push_if = |out: &mut Vec<GridPos>, p: GridPos, want_cavity: bool| {
+            if self.lattice_step_ok(pos, p)
+                && if want_cavity {
+                    self.grid.is_cavity(p.x, p.y, p.z)
+                } else {
+                    !self.grid.is_wall(p.x, p.y, p.z)
                 }
+            {
+                out.push(p);
+            }
+        };
+
+        if agent.y >= self.block.height - 2 && (full || !in_cavity) {
+            for (dx, dy, dz) in DOWN_MOVES {
+                push_if(
+                    &mut out,
+                    GridPos::new(agent.x + dx, agent.y + dy, agent.z + dz),
+                    true,
+                );
             }
             let trench_x = self.block.width / 2;
             if (agent.x - trench_x).abs() > 0 {
                 let dir_x = (trench_x - agent.x).signum();
-                out.push(GridPos::new(agent.x + dir_x, agent.y, agent.z));
+                push_if(
+                    &mut out,
+                    GridPos::new(agent.x + dir_x, agent.y, agent.z),
+                    false,
+                );
             } else if agent.z + 1 < self.block.depth {
-                out.push(GridPos::new(agent.x, agent.y, agent.z + 1));
+                push_if(&mut out, GridPos::new(agent.x, agent.y, agent.z + 1), false);
             }
             return out;
         }
 
-        if matches!(self.orientation, OrientationModel::Full) {
+        if full {
             for (dx, dy, dz) in DOWN_MOVES {
-                let p = GridPos::new(agent.x + dx, agent.y + dy, agent.z + dz);
-                if self.grid.is_cavity(p.x, p.y, p.z) {
-                    out.push(p);
-                }
+                push_if(
+                    &mut out,
+                    GridPos::new(agent.x + dx, agent.y + dy, agent.z + dz),
+                    true,
+                );
             }
             for (dx, dy, dz) in ALL_HORIZ_MOVES {
                 let p = GridPos::new(agent.x + dx, agent.y + dy, agent.z + dz);
-                if !self.is_forbidden_backtrack(agent, p) && self.grid.is_cavity(p.x, p.y, p.z) {
-                    out.push(p);
+                if !self.is_forbidden_backtrack(agent, p) {
+                    push_if(&mut out, p, true);
                 }
             }
         } else {
-            let local_nbrs = agent.frame.local_neighbors(agent.pos());
+            let local_nbrs = agent.frame.local_neighbors(pos);
             for lp in [4usize, 5, 6, 7, 8, 9, 10, 11, 0, 3] {
                 let p = local_nbrs[lp];
-                if !self.is_forbidden_backtrack(agent, p) && self.grid.is_cavity(p.x, p.y, p.z) {
-                    out.push(p);
+                if !self.is_forbidden_backtrack(agent, p) {
+                    push_if(&mut out, p, true);
                 }
             }
         }
@@ -2308,27 +2514,29 @@ impl Simulator {
         if !self.grid.is_cavity(agent.x, agent.y, agent.z) && agent.y >= self.block.height - 2 {
             return true;
         }
+        let pos = agent.pos();
         if matches!(self.orientation, OrientationModel::Full) {
             if agent.y >= self.block.height - 2 {
                 return true;
             }
             for (dx, dy, dz) in DOWN_MOVES {
-                if self
-                    .grid
-                    .is_cavity(agent.x + dx, agent.y + dy, agent.z + dz)
-                {
+                let p = GridPos::new(agent.x + dx, agent.y + dy, agent.z + dz);
+                if self.lattice_step_ok(pos, p) && self.grid.is_cavity(p.x, p.y, p.z) {
                     return true;
                 }
             }
             for (dx, dy, dz) in ALL_HORIZ_MOVES {
                 let p = GridPos::new(agent.x + dx, agent.y + dy, agent.z + dz);
-                if !self.is_forbidden_backtrack(agent, p) && self.grid.is_cavity(p.x, p.y, p.z) {
+                if self.lattice_step_ok(pos, p)
+                    && !self.is_forbidden_backtrack(agent, p)
+                    && self.grid.is_cavity(p.x, p.y, p.z)
+                {
                     return true;
                 }
             }
             false
         } else {
-            let local_nbrs = agent.frame.local_neighbors(agent.pos());
+            let local_nbrs = agent.frame.local_neighbors(pos);
             for lp in [4usize, 5, 6, 7, 8, 9, 10, 11, 0, 3] {
                 let p = local_nbrs[lp];
                 if !self.is_forbidden_backtrack(agent, p) && self.grid.is_cavity(p.x, p.y, p.z) {
@@ -2339,6 +2547,29 @@ impl Simulator {
         }
     }
 
+    /// A solidification as one validated occupancy transition. Returns `true` when the
+    /// particle was solidified. Refused when it already is, and, under
+    /// `ConnectivityPolicy::Connected`, when taking it out of the contact graph would split
+    /// the configuration (counted in `connectivity_rejections`; the particle stays active
+    /// and is tried again later). Every solidification of the simulator goes through here.
+    fn solidify(&mut self, agent_id: u32, remove_from_active: bool) -> bool {
+        if self.agents[agent_id as usize].state == AgentState::Solidified {
+            return false;
+        }
+        if matches!(self.connectivity, ConnectivityPolicy::Connected)
+            && !self.solidify_preserves_connectivity(agent_id)
+        {
+            self.connectivity_rejections += 1;
+            return false;
+        }
+        self.make_solid(agent_id, remove_from_active);
+        true
+    }
+
+    /// The state change of a solidification, without the connectivity check of `solidify`.
+    /// A coordinate solidifies once: a particle that sits on a cell which already is solid
+    /// (two particles held it for a moment, as at a funnel mouth during a push) is absorbed
+    /// into that solid node and adds neither a solid node nor a count.
     fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
         if self.agents[agent_id as usize].state == AgentState::Solidified {
             return;
@@ -2363,12 +2594,14 @@ impl Simulator {
                 agent.target_z,
             )
         };
+        let already_solid = self.grid.is_wall(x, y, z);
         self.grid.remove_cavity(x, y, z);
         self.grid.set_wall(x, y, z);
         self.grid.clear_occupant_if(x, y, z, agent_id);
         if tx != x || ty != y || tz != z {
             self.grid.clear_occupant_if(tx, ty, tz, agent_id);
         }
+        self.weak_pending.remove(&agent_id);
 
         if remove_from_active {
             if let Some(pos) = self.active_ids.iter().position(|&id| id == agent_id) {
@@ -2376,6 +2609,9 @@ impl Simulator {
             }
         }
 
+        if already_solid {
+            return;
+        }
         self.solidified_world.push(grid_to_world(x, y, z).to_f32());
         self.solidified_count += 1;
 
@@ -2391,7 +2627,9 @@ impl Simulator {
     // S#28: Discrete activation schedulers
     // -------------------------------------------------------------------------
 
-    fn commit_discrete_move(&mut self, agent_id: u32, target: MoveTarget) {
+    /// Moves a particle to `target`. With `defer_solidify` the solidification the move may
+    /// call for is left to the caller (a batch of moves is finished before anyone solidifies).
+    fn commit_discrete_move(&mut self, agent_id: u32, target: MoveTarget, defer_solidify: bool) {
         let old_pos = self.agents[agent_id as usize].pos();
         let new_pos = target.pos();
         self.grid
@@ -2414,8 +2652,8 @@ impl Simulator {
         self.grid
             .set_occupant(new_pos.x, new_pos.y, new_pos.z, agent_id);
 
-        if self.should_solidify_discrete(agent_id) {
-            self.make_solid(agent_id, true);
+        if !defer_solidify && self.should_solidify_discrete(agent_id) {
+            let _ = self.solidify(agent_id, true);
         }
     }
 
@@ -2435,6 +2673,40 @@ impl Simulator {
         }
     }
 
+    /// Records that `id` was activated in the current epoch.
+    fn mark_activated(&mut self, id: u32) {
+        if self.fair_epoch_done.len() < self.agents.len() {
+            self.fair_epoch_done.resize(self.agents.len(), false);
+        }
+        self.fair_epoch_done[id as usize] = true;
+    }
+
+    /// Ends the epoch when every particle active now has been activated at least once since
+    /// the last epoch ended, and starts the next one. An epoch is full coverage, not a tick:
+    /// `scheduler_rounds` counts ticks, `scheduler_epochs` counts these.
+    fn close_epoch_if_covered(&mut self) {
+        if self.active_ids.is_empty() {
+            return;
+        }
+        if self.fair_epoch_done.len() < self.agents.len() {
+            self.fair_epoch_done.resize(self.agents.len(), false);
+        }
+        if self
+            .active_ids
+            .iter()
+            .all(|&id| self.fair_epoch_done[id as usize])
+        {
+            self.scheduler_epochs += 1;
+            for &id in &self.active_ids {
+                self.fair_epoch_done[id as usize] = false;
+            }
+        }
+    }
+
+    /// The particles an asynchronous tick activates: half (rounded up, at least one) of
+    /// those not yet activated in this epoch, in a seeded order. Under `WeakAsync` a particle
+    /// that still has a move pending from an earlier tick is not chosen again, and a lone pick
+    /// gets a peer so that two looks overlap.
     fn select_fair_async_subset(&mut self) -> Vec<u32> {
         if self.active_ids.is_empty() {
             return Vec::new();
@@ -2442,37 +2714,59 @@ impl Simulator {
         if self.fair_epoch_done.len() < self.agents.len() {
             self.fair_epoch_done.resize(self.agents.len(), false);
         }
+        let weak = matches!(self.scheduler, SchedulerMode::WeakAsync);
 
         let mut unactivated: Vec<u32> = self
             .active_ids
             .iter()
             .copied()
-            .filter(|&id| !self.fair_epoch_done[id as usize])
+            .filter(|&id| {
+                !self.fair_epoch_done[id as usize] && !(weak && self.weak_pending.contains_key(&id))
+            })
             .collect();
-
         if unactivated.is_empty() {
-            for &id in &self.active_ids {
-                self.fair_epoch_done[id as usize] = false;
-            }
-            unactivated = self.active_ids.clone();
+            return unactivated;
         }
 
         self.shuffle_ids(&mut unactivated);
         let k = unactivated.len().div_ceil(2).max(1);
         unactivated.truncate(k);
 
-        // Under WeakAsync, include an extra active peer when available so concurrent
-        // stale-snapshot interleavings actually occur when >= 2 particles are active.
-        if matches!(self.scheduler, SchedulerMode::WeakAsync)
-            && unactivated.len() == 1
-            && self.active_ids.len() >= 2
-        {
+        if weak && unactivated.len() == 1 && self.active_ids.len() >= 2 {
             let chosen0 = unactivated[0];
-            if let Some(&peer) = self.active_ids.iter().find(|&&id| id != chosen0) {
+            if let Some(&peer) = self
+                .active_ids
+                .iter()
+                .find(|&&id| id != chosen0 && !self.weak_pending.contains_key(&id))
+            {
                 unactivated.push(peer);
             }
         }
         unactivated
+    }
+
+    /// Of the simultaneous moves of a `Synchronous` round, the ones to carry out under
+    /// `ConnectivityPolicy::Connected`: the whole batch when the configuration after all of
+    /// them is as connected as before, otherwise the moves one by one in order, each kept only
+    /// if the configuration after it and all those kept before it still is. The moves are
+    /// judged together, as the particles move together, never against a stale graph.
+    fn validated_batch(&mut self, winners: Vec<(u32, MoveTarget)>) -> Vec<(u32, MoveTarget)> {
+        let all: Vec<(u32, GridPos)> = winners.iter().map(|&(id, t)| (id, t.pos())).collect();
+        if self.moves_preserve_connectivity(&all) {
+            return winners;
+        }
+        let mut kept: Vec<(u32, MoveTarget)> = Vec::with_capacity(winners.len());
+        let mut kept_moves: Vec<(u32, GridPos)> = Vec::with_capacity(winners.len());
+        for (id, t) in winners {
+            kept_moves.push((id, t.pos()));
+            if self.moves_preserve_connectivity(&kept_moves) {
+                kept.push((id, t));
+            } else {
+                kept_moves.pop();
+                self.connectivity_rejections += 1;
+            }
+        }
+        kept
     }
 
     /// Executes a single discrete scheduler round (returns the number of particle activations).
@@ -2482,8 +2776,8 @@ impl Simulator {
             return 0;
         }
 
-        match self.scheduler {
-            SchedulerMode::Continuous => 0,
+        let activated = match self.scheduler {
+            SchedulerMode::Continuous => return 0,
             SchedulerMode::Sequential => {
                 let len = self.active_ids.len();
                 let idx = if matches!(self.algorithm, AlgorithmMode::Randomized) {
@@ -2495,141 +2789,167 @@ impl Simulator {
                     i
                 };
                 let id = self.active_ids[idx];
+                self.mark_activated(id);
                 if let Some(target) = self.select_move_target(id, true) {
-                    self.commit_discrete_move(id, target);
+                    self.commit_discrete_move(id, target, false);
                 } else if self.should_solidify_discrete(id) {
-                    self.make_solid(id, true);
+                    let _ = self.solidify(id, true);
                 }
-                self.scheduler_rounds += 1;
-                self.scheduler_activations += 1;
                 1
             }
-            SchedulerMode::Synchronous => {
-                let ids = self.active_ids.clone();
-                let mut proposals: BTreeMap<GridPos, Vec<(u32, MoveTarget)>> = BTreeMap::new();
-                let mut to_solidify: Vec<u32> = Vec::new();
-
-                // Phase 1: Simultaneous Look & Compute on frozen round-start snapshot.
-                for &id in &ids {
-                    if let Some(target) = self.select_move_target(id, true) {
-                        proposals
-                            .entry(target.pos())
-                            .or_default()
-                            .push((id, target));
-                    } else if self.should_solidify_discrete(id) {
-                        to_solidify.push(id);
-                    }
-                }
-
-                // Phase 2: Deterministic (or randomized) target-conflict resolution & commit.
-                for (_pos, contenders) in proposals {
-                    let (winner_id, winner_target) = if contenders.len() == 1 {
-                        contenders[0]
-                    } else {
-                        self.conflict_aborts += (contenders.len() - 1) as u64;
-                        if matches!(self.algorithm, AlgorithmMode::Randomized) {
-                            self.random_decisions += 1;
-                            let pick = self.rng.next_index(contenders.len());
-                            contenders[pick]
-                        } else {
-                            contenders[0]
-                        }
-                    };
-
-                    if self.agents[winner_id as usize].state == AgentState::Solidified {
-                        continue;
-                    }
-                    if matches!(self.connectivity, ConnectivityPolicy::Connected)
-                        && !self.move_preserves_connectivity(winner_id, winner_target.pos())
-                    {
-                        self.connectivity_rejections += 1;
-                        continue;
-                    }
-                    self.commit_discrete_move(winner_id, winner_target);
-                }
-
-                for id in to_solidify {
-                    if self.should_solidify_discrete(id) {
-                        self.make_solid(id, true);
-                    }
-                }
-
-                let activated = ids.len() as u64;
-                self.scheduler_rounds += 1;
-                self.scheduler_activations += activated;
-                activated
-            }
+            SchedulerMode::Synchronous => self.step_synchronous(),
             SchedulerMode::StrongAsync => {
                 let chosen = self.select_fair_async_subset();
                 let activated = chosen.len() as u64;
                 for id in chosen {
-                    if let Some(slot) = self.fair_epoch_done.get_mut(id as usize) {
-                        *slot = true;
-                    }
+                    self.mark_activated(id);
                     if self.agents[id as usize].state == AgentState::Solidified {
                         continue;
                     }
                     if let Some(target) = self.select_move_target(id, true) {
-                        self.commit_discrete_move(id, target);
+                        self.commit_discrete_move(id, target, false);
                     } else if self.should_solidify_discrete(id) {
-                        self.make_solid(id, true);
+                        let _ = self.solidify(id, true);
                     }
                 }
-                self.scheduler_rounds += 1;
-                self.scheduler_activations += activated;
                 activated
             }
-            SchedulerMode::WeakAsync => {
-                let chosen = self.select_fair_async_subset();
-                let activated = chosen.len() as u64;
+            SchedulerMode::WeakAsync => self.step_weak_async(),
+        };
+        self.scheduler_rounds += 1;
+        self.scheduler_activations += activated;
+        self.close_epoch_if_covered();
+        activated
+    }
 
-                // Non-atomic stale Look phase: all selected particles plan against pre-step grid.
-                let mut planned: Vec<(u32, Option<MoveTarget>)> = Vec::with_capacity(chosen.len());
-                for &id in &chosen {
-                    let action = self.select_move_target(id, true);
-                    planned.push((id, action));
-                }
+    /// One `Synchronous` round: every particle looks at the round-start configuration, target
+    /// conflicts are resolved, and the winning moves are validated and carried out together.
+    fn step_synchronous(&mut self) -> u64 {
+        let ids = self.active_ids.clone();
+        let mut proposals: BTreeMap<GridPos, Vec<(u32, MoveTarget)>> = BTreeMap::new();
+        let mut to_solidify: Vec<u32> = Vec::new();
 
-                // Interleave move execution in seeded adversarial order.
-                let len = planned.len();
-                for i in (1..len).rev() {
-                    let j = self.rng.next_index(i + 1);
-                    planned.swap(i, j);
-                }
-
-                for (id, action) in planned {
-                    if let Some(slot) = self.fair_epoch_done.get_mut(id as usize) {
-                        *slot = true;
-                    }
-                    if self.agents[id as usize].state == AgentState::Solidified {
-                        continue;
-                    }
-                    if let Some(target) = action {
-                        // Stale-snapshot check on live grid.
-                        let occ = self.grid.occupant(target.x, target.y, target.z);
-                        if self.grid.is_wall(target.x, target.y, target.z)
-                            || (occ != NO_AGENT && occ != id)
-                        {
-                            self.conflict_aborts += 1;
-                            continue;
-                        }
-                        if matches!(self.connectivity, ConnectivityPolicy::Connected)
-                            && !self.move_preserves_connectivity(id, target.pos())
-                        {
-                            self.connectivity_rejections += 1;
-                            continue;
-                        }
-                        self.commit_discrete_move(id, target);
-                    } else if self.should_solidify_discrete(id) {
-                        self.make_solid(id, true);
-                    }
-                }
-
-                self.scheduler_rounds += 1;
-                self.scheduler_activations += activated;
-                activated
+        // Phase 1: Simultaneous Look & Compute on frozen round-start snapshot.
+        for &id in &ids {
+            self.mark_activated(id);
+            if let Some(target) = self.select_move_target(id, true) {
+                proposals
+                    .entry(target.pos())
+                    .or_default()
+                    .push((id, target));
+            } else if self.should_solidify_discrete(id) {
+                to_solidify.push(id);
             }
         }
+
+        // Phase 2: Deterministic (or randomized) target-conflict resolution.
+        let mut winners: Vec<(u32, MoveTarget)> = Vec::with_capacity(proposals.len());
+        for (_pos, contenders) in proposals {
+            let (winner_id, winner_target) = if contenders.len() == 1 {
+                contenders[0]
+            } else {
+                self.conflict_aborts += (contenders.len() - 1) as u64;
+                if matches!(self.algorithm, AlgorithmMode::Randomized) {
+                    self.random_decisions += 1;
+                    let pick = self.rng.next_index(contenders.len());
+                    contenders[pick]
+                } else {
+                    contenders[0]
+                }
+            };
+            if self.agents[winner_id as usize].state == AgentState::Solidified {
+                continue;
+            }
+            winners.push((winner_id, winner_target));
+        }
+
+        // Phase 3: commit. Under `Connected` the batch is validated as a whole first, and
+        // the solidifications wait until every move of the round is made.
+        let connected = matches!(self.connectivity, ConnectivityPolicy::Connected);
+        if connected {
+            winners = self.validated_batch(winners);
+        }
+        let mut moved: Vec<u32> = Vec::new();
+        for (id, target) in winners {
+            self.commit_discrete_move(id, target, connected);
+            moved.push(id);
+        }
+        if connected {
+            to_solidify.extend(moved);
+        }
+        for id in to_solidify {
+            if self.should_solidify_discrete(id) {
+                let _ = self.solidify(id, true);
+            }
+        }
+        ids.len() as u64
+    }
+
+    /// One `WeakAsync` tick. An activation is a Look (the particle picks its move on the
+    /// configuration it sees) and its Act is a later tick: the move stays pending while
+    /// others act, and is checked against the live configuration only when it is carried
+    /// out, so looks and acts of different particles overlap across ticks and a move can
+    /// have gone stale (a conflict abort). The looks of this tick see the configuration
+    /// before this tick's acts, which are the moves looked at in earlier ticks.
+    fn step_weak_async(&mut self) -> u64 {
+        let chosen = self.select_fair_async_subset();
+        let activated = chosen.len() as u64;
+
+        // Look phase.
+        let mut looked: Vec<(u32, Option<MoveTarget>)> = Vec::with_capacity(chosen.len());
+        for &id in &chosen {
+            self.mark_activated(id);
+            let action = if self.agents[id as usize].state == AgentState::Solidified {
+                None
+            } else {
+                self.select_move_target(id, true)
+            };
+            looked.push((id, action));
+        }
+
+        // Act phase: the moves looked at in earlier ticks, in a seeded adversarial order.
+        let mut acting: Vec<(u32, MoveTarget)> =
+            std::mem::take(&mut self.weak_pending).into_iter().collect();
+        for i in (1..acting.len()).rev() {
+            let j = self.rng.next_index(i + 1);
+            acting.swap(i, j);
+        }
+        for (id, target) in acting {
+            if self.agents[id as usize].state == AgentState::Solidified {
+                continue;
+            }
+            // Stale-snapshot check on the live grid.
+            let occ = self.grid.occupant(target.x, target.y, target.z);
+            if self.grid.is_wall(target.x, target.y, target.z) || (occ != NO_AGENT && occ != id) {
+                self.conflict_aborts += 1;
+                continue;
+            }
+            if matches!(self.connectivity, ConnectivityPolicy::Connected)
+                && !self.move_preserves_connectivity(id, target.pos())
+            {
+                self.connectivity_rejections += 1;
+                continue;
+            }
+            self.commit_discrete_move(id, target, false);
+        }
+
+        // The looks of this tick wait to be carried out; a particle with no move may solidify.
+        for (id, action) in looked {
+            if self.agents[id as usize].state == AgentState::Solidified {
+                continue;
+            }
+            match action {
+                Some(target) => {
+                    self.weak_pending.insert(id, target);
+                }
+                None => {
+                    if self.should_solidify_discrete(id) {
+                        let _ = self.solidify(id, true);
+                    }
+                }
+            }
+        }
+        activated
     }
 
     // -------------------------------------------------------------------------
@@ -2670,15 +2990,19 @@ impl Simulator {
             let speed = self.agent_speed;
             for read in 0..len {
                 let id = self.active_ids[read];
-                if outward {
-                    // Recheck the destination before handing over occupancy: an
-                    // expansion never completes into a solidified (wall) cell.
+                // Recheck the destination before handing over occupancy: an expansion
+                // never completes into a solidified (wall) cell, so a cell is never held,
+                // and later solidified, a second time.
+                {
                     let a = self.agents[id as usize];
                     if a.state == AgentState::Expanding
+                        && a.target_pos() != a.pos()
                         && self.grid.is_wall(a.target_x, a.target_y, a.target_z)
                     {
                         self.retract_expansion(id, NO_AGENT);
-                        self.release_followers(id);
+                        if outward {
+                            self.release_followers(id);
+                        }
                     }
                 }
                 let hold = outward && self.must_hold(&self.agents[id as usize]);
@@ -2697,9 +3021,10 @@ impl Simulator {
                     let a = &self.agents[id as usize];
                     a.is_idle() && a.planned.is_none() && !self.can_move_further_for_agent(a)
                 };
-                if should_solidify {
-                    self.make_solid(id, false);
-                } else {
+                // A solidified particle is dropped from the compacted list; one the
+                // connectivity policy refuses to solidify stays.
+                let solidified = should_solidify && self.solidify(id, false);
+                if !solidified {
                     self.active_ids[write] = id;
                     write += 1;
                 }
@@ -2757,3 +3082,7 @@ mod push_wave_tests;
 #[cfg(test)]
 #[path = "contact_graph_tests.rs"]
 mod contact_graph_tests;
+
+#[cfg(test)]
+#[path = "audit_fix_tests.rs"]
+mod audit_fix_tests;

@@ -6,12 +6,15 @@
 //! - `CommunicationModel::Circuits`: Feldmann et al. (2022) reconfigurable pin circuits
 //!   with deterministic union-find connected-pin components and synchronous circuit beeps.
 
-use crate::agent::Agent;
+use crate::agent::{Agent, AgentState};
 use crate::config::GridPos;
 pub use crate::config::PinConfigPolicy;
 use crate::grid::{CellGrid, NO_AGENT};
 use crate::lattice::{hcp_neighbors, hcp_opposite_port, HCP_NEIGHBOR_COUNT};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Most pins a particle can have: 12 ports with up to 4 pins each.
+pub const MAX_PINS_PER_PARTICLE: usize = HCP_NEIGHBOR_COUNT * 4;
 
 /// Snapshot of what an agent observes across one of its 12 local HCP ports.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -34,6 +37,24 @@ pub struct CircuitSummary {
     pub member_agents: Vec<u32>,
     pub pin_count: usize,
     pub beeped: bool,
+    /// The pin edges that actually join this circuit across two particles: one entry per bonded
+    /// pin, sorted. Particles may share a circuit without being adjacent (a partition set
+    /// carries it through a particle), so a renderer draws these, not the shared membership.
+    pub bonds: Vec<CircuitBond>,
+}
+
+/// One bonded pin between two particles that hold adjacent cells.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CircuitBond {
+    /// The particle with the smaller id.
+    pub from: u32,
+    /// The other particle.
+    pub to: u32,
+    /// Global port of `from` the bond leaves by (`0..12`).
+    pub global_port: u8,
+    /// Pin index on that edge (`0..pins_per_edge`).
+    pub pin: u8,
 }
 
 /// Result of one round of reconfigurable circuit computation & beep propagation.
@@ -79,36 +100,69 @@ pub fn sense_agent_neighbors(
     out
 }
 
-/// Exchanges 12-neighbour local port flags across all bonded active particles,
-/// respecting both sender and receiver `LocalFrame` port mappings.
-/// Returns the number of neighbor messages delivered this round.
-pub fn exchange_local_messages(grid: &CellGrid, agents: &mut [Agent], active_ids: &[u32]) -> u64 {
-    // Stage incoming buffers so delivery is simultaneous and order-independent.
-    let mut next_inboxes: Vec<(u32, [u8; HCP_NEIGHBOR_COUNT])> =
-        Vec::with_capacity(active_ids.len());
-    let mut delivered = 0u64;
-
+/// The bonds of the current configuration, built from the cells particles actually hold and
+/// from nothing else. `(u, port, v)` says that the neighbour of `u`'s node across its global
+/// `port` is a cell `v` holds (its node, or the node it is expanding into); the reciprocal
+/// `(v, opposite port, u)` is listed too, so a bond is a pair of matching ports between two
+/// genuinely adjacent held cells. A cell that only a planned move reserves (the grid shows its
+/// planner as the occupant, `PushOrder::Outward`) and an empty cell are held by nobody and carry
+/// no bond. A solidified particle holds nothing.
+fn held_bonds(agents: &[Agent], active_ids: &[u32]) -> Vec<(u32, usize, u32)> {
+    let mut holder: BTreeMap<GridPos, u32> = BTreeMap::new();
     for &id in active_ids {
-        let agent = &agents[id as usize];
-        let global_nbrs = hcp_neighbors(agent.pos());
-        let mut inbox = [0u8; HCP_NEIGHBOR_COUNT];
-
-        for (local_port, slot) in inbox.iter_mut().enumerate() {
-            let global_port = agent.frame.local_to_global_port(local_port);
-            let npos = global_nbrs[global_port];
-            let occ = grid.occupant(npos.x, npos.y, npos.z);
-            if occ != NO_AGENT && occ != id {
-                let nbr = &agents[occ as usize];
-                let opp_global = hcp_opposite_port(global_port);
-                let nbr_local_port = nbr.frame.global_to_local_port(opp_global);
-                let msg = nbr.outbox[nbr_local_port];
-                *slot = msg;
-                if msg != 0 {
-                    delivered += 1;
+        let a = &agents[id as usize];
+        if a.state == AgentState::Solidified {
+            continue;
+        }
+        holder.entry(a.pos()).or_insert(id);
+        if a.state == AgentState::Expanding && a.target_pos() != a.pos() {
+            holder.entry(a.target_pos()).or_insert(id);
+        }
+    }
+    let mut bonds: BTreeSet<(u32, usize, u32)> = BTreeSet::new();
+    for &u in active_ids {
+        let a = &agents[u as usize];
+        if a.state == AgentState::Solidified {
+            continue;
+        }
+        for (gp, n) in hcp_neighbors(a.pos()).iter().enumerate() {
+            if let Some(&v) = holder.get(n) {
+                if v != u {
+                    bonds.insert((u, gp, v));
+                    bonds.insert((v, hcp_opposite_port(gp), u));
                 }
             }
         }
-        next_inboxes.push((id, inbox));
+    }
+    bonds.into_iter().collect()
+}
+
+/// Exchanges 12-neighbour local port flags across all bonded active particles,
+/// respecting both sender and receiver `LocalFrame` port mappings. Bonds exist only between
+/// particles that hold adjacent cells ([`held_bonds`]).
+/// Returns the number of neighbor messages delivered this round.
+pub fn exchange_local_messages(agents: &mut [Agent], active_ids: &[u32]) -> u64 {
+    // Stage incoming buffers so delivery is simultaneous and order-independent.
+    let mut next_inboxes: BTreeMap<u32, [u8; HCP_NEIGHBOR_COUNT]> = active_ids
+        .iter()
+        .map(|&id| (id, [0u8; HCP_NEIGHBOR_COUNT]))
+        .collect();
+    let mut delivered = 0u64;
+
+    for (u, global_port, v) in held_bonds(agents, active_ids) {
+        let receiver = &agents[u as usize];
+        let sender = &agents[v as usize];
+        let local_port = receiver.frame.global_to_local_port(global_port);
+        let sender_port = sender
+            .frame
+            .global_to_local_port(hcp_opposite_port(global_port));
+        let msg = sender.outbox[sender_port];
+        if let Some(inbox) = next_inboxes.get_mut(&u) {
+            inbox[local_port] = msg;
+            if msg != 0 {
+                delivered += 1;
+            }
+        }
     }
 
     for (id, inbox) in next_inboxes {
@@ -152,13 +206,20 @@ impl UnionFind {
     }
 }
 
-/// Returns the internal partition-set index (0..32) for `(local_port, pin_idx)` under `policy`.
+/// Returns the internal partition-set index for `(local_port, pin_idx)` under `policy`, for a
+/// particle with `pins_per_edge` pins on each of its 12 ports (`1..=4`). It is below
+/// [`MAX_PINS_PER_PARTICLE`] (48), so it is a bit of the 64-bit beep masks:
+/// - `GlobalAndPlanar`: 0 for pin 0, otherwise 1 (in-plane ports) or 2 (out-of-plane);
+/// - `AllConnected`: the pin index, so pin `k` of every port is one partition set;
+/// - `Isolated`: `local_port * pins_per_edge + pin_idx`, one set for every pin of every port.
 #[must_use]
 #[inline]
+#[allow(clippy::cast_possible_truncation)]
 pub const fn partition_bit_for_pin(
     policy: PinConfigPolicy,
     local_port: usize,
     pin_idx: usize,
+    pins_per_edge: u8,
 ) -> u8 {
     match policy {
         PinConfigPolicy::GlobalAndPlanar => {
@@ -170,8 +231,17 @@ pub const fn partition_bit_for_pin(
                 2
             }
         }
-        PinConfigPolicy::AllConnected => (pin_idx & 31) as u8,
-        PinConfigPolicy::Isolated => ((local_port * 2 + pin_idx) & 31) as u8,
+        PinConfigPolicy::AllConnected => pin_idx as u8,
+        PinConfigPolicy::Isolated => {
+            let k = if pins_per_edge < 1 {
+                1
+            } else if pins_per_edge > 4 {
+                4
+            } else {
+                pins_per_edge as usize
+            };
+            (local_port * k + pin_idx) as u8
+        }
     }
 }
 
@@ -179,7 +249,6 @@ pub const fn partition_bit_for_pin(
 /// into `agent.received_beeps` for the next round.
 #[allow(clippy::cast_possible_truncation)]
 pub fn propagate_circuits(
-    grid: &CellGrid,
     agents: &mut [Agent],
     active_ids: &[u32],
     pins_per_edge: u8,
@@ -207,24 +276,33 @@ pub fn propagate_circuits(
 
     // Track which pins have active external bonds so we report meaningful connected circuits.
     let mut bonded_pin = vec![false; total_pins];
+    // The bonded pin edges themselves: (pin node of the lower id, bond), for the circuit snapshot.
+    let mut bond_edges: Vec<(usize, CircuitBond)> = Vec::new();
 
-    // 1. Connect external matching pins across every bonded HCP edge between active agents.
-    for (slot, &id) in active_ids.iter().enumerate() {
-        let pos = agents[id as usize].pos();
-        let nbrs = hcp_neighbors(pos);
-        for (global_port, &npos) in nbrs.iter().enumerate() {
-            let occ = grid.occupant(npos.x, npos.y, npos.z);
-            if occ != NO_AGENT && occ != id {
-                if let Some(&nbr_slot) = id_to_slot.get(&occ) {
-                    let opp_port = hcp_opposite_port(global_port);
-                    for pin_idx in 0..k {
-                        let a = pin_node(slot, global_port, pin_idx);
-                        let b = pin_node(nbr_slot, opp_port, pin_idx);
-                        bonded_pin[a] = true;
-                        bonded_pin[b] = true;
-                        uf.union(a, b);
-                    }
-                }
+    // 1. Connect external matching pins across every bond between held cells of active agents
+    //    (reciprocal ports of two genuinely adjacent particles; never a reservation).
+    for (u, global_port, v) in held_bonds(agents, active_ids) {
+        let (Some(&slot), Some(&nbr_slot)) = (id_to_slot.get(&u), id_to_slot.get(&v)) else {
+            continue;
+        };
+        let opp_port = hcp_opposite_port(global_port);
+        for pin_idx in 0..k {
+            let a = pin_node(slot, global_port, pin_idx);
+            let b = pin_node(nbr_slot, opp_port, pin_idx);
+            bonded_pin[a] = true;
+            bonded_pin[b] = true;
+            uf.union(a, b);
+            // `held_bonds` lists each bond from both ends: record it once, from the lower id.
+            if u < v {
+                bond_edges.push((
+                    a,
+                    CircuitBond {
+                        from: u,
+                        to: v,
+                        global_port: global_port as u8,
+                        pin: pin_idx as u8,
+                    },
+                ));
             }
         }
     }
@@ -239,13 +317,18 @@ pub fn propagate_circuits(
         if pending != 0 {
             beeps_sent += u64::from(pending.count_ones());
         }
-        let mut first_in_part: [Option<usize>; 32] = [None; 32];
+        let mut first_in_part: [Option<usize>; 64] = [None; 64];
         for local_port in 0..HCP_NEIGHBOR_COUNT {
             let global_port = agent.frame.local_to_global_port(local_port);
             for pin_idx in 0..k {
-                let pbit = usize::from(partition_bit_for_pin(policy, local_port, pin_idx));
+                let pbit = usize::from(partition_bit_for_pin(
+                    policy,
+                    local_port,
+                    pin_idx,
+                    pins_per_edge,
+                ));
                 let node = pin_node(slot, global_port, pin_idx);
-                if (pending & (1u32 << pbit)) != 0 {
+                if (pending & (1u64 << pbit)) != 0 {
                     pin_beeped[node] = true;
                 }
                 if let Some(rep) = first_in_part[pbit] {
@@ -263,6 +346,7 @@ pub fn propagate_circuits(
         pin_count: usize,
         has_bond: bool,
         beeped: bool,
+        bonds: Vec<CircuitBond>,
     }
     let mut by_root: BTreeMap<usize, RawCircuit> = BTreeMap::new();
     for (slot, &id) in active_ids.iter().enumerate() {
@@ -275,6 +359,7 @@ pub fn propagate_circuits(
                     pin_count: 0,
                     has_bond: false,
                     beeped: false,
+                    bonds: Vec::new(),
                 });
                 entry.pin_count += 1;
                 if bonded_pin[node] {
@@ -290,8 +375,15 @@ pub fn propagate_circuits(
         }
     }
 
+    for (node, bond) in bond_edges {
+        let root = uf.find(node);
+        if let Some(rc) = by_root.get_mut(&root) {
+            rc.bonds.push(bond);
+        }
+    }
+
     // 4. Deliver received beeps to every particle owning a pin in a beeped circuit.
-    let mut received_masks = vec![0u32; n];
+    let mut received_masks = vec![0u64; n];
     for (slot, &id) in active_ids.iter().enumerate() {
         let frame = agents[id as usize].frame;
         for local_port in 0..HCP_NEIGHBOR_COUNT {
@@ -300,8 +392,8 @@ pub fn propagate_circuits(
                 let node = pin_node(slot, global_port, pin_idx);
                 let root = uf.find(node);
                 if by_root.get(&root).is_some_and(|c| c.beeped) {
-                    let pbit = partition_bit_for_pin(policy, local_port, pin_idx);
-                    received_masks[slot] |= 1u32 << pbit;
+                    let pbit = partition_bit_for_pin(policy, local_port, pin_idx, pins_per_edge);
+                    received_masks[slot] |= 1u64 << pbit;
                 }
             }
         }
@@ -319,13 +411,15 @@ pub fn propagate_circuits(
     // Report all multi-agent (or explicitly beeped) circuits cleanly.
     let mut circuits = Vec::new();
     let mut next_cid = 0u32;
-    for rc in by_root.into_values() {
+    for mut rc in by_root.into_values() {
         if rc.has_bond || rc.beeped {
+            rc.bonds.sort_unstable();
             circuits.push(CircuitSummary {
                 id: next_cid,
                 member_agents: rc.members,
                 pin_count: rc.pin_count,
                 beeped: rc.beeped,
+                bonds: rc.bonds,
             });
             next_cid += 1;
         }
