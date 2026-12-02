@@ -398,6 +398,90 @@ if (await openSim("?scenario=shaft")) {
   await js("silbot.view.reset()");
 }
 
+/* ------------------------------------------------- the fillable cavity, and the S8 pictures */
+if (await openSim("?scenario=fill")) {
+  await js("silbot.view.set('structure', 'agents')");
+  await js("silbot.play(true); silbot.play(false); silbot.app.advance(1868, 0.1)");
+  await frames(2);
+  s = await stats();
+  check("the fillable cavity fills every cell and the run ends with cavity_filled (1868 ticks of 0.1 s)", s.remaining_cavity === 0 && s.end_reason === "cavity_filled" && s.state === "ended", `${s.remaining_cavity} open, ${s.end_reason}, ${s.state}`);
+  await js("silbot.view.reset()");
+}
+if (await openSim("?shape=multi_chamber_holes&scenario=default")) {
+  await js("silbot.view.set('structure', 'agents')");
+  s = await stats();
+  check("hole cycles: two holes are listed, none drawn in full at first", s.holes.length === 2 && s.hole_focus === null, JSON.stringify(s.holes));
+  const base = s.scene.hole_marks;
+  await js("silbot.app.cycle_hole()");
+  await frames(2);
+  s = await stats();
+  check("hole cycles: one click on the Holes row draws the first hole's rim and cells", s.hole_focus === 0 && s.scene.hole_marks > base, `${s.hole_focus}, ${s.scene.hole_marks} marks from ${base}`);
+  await js("silbot.app.cycle_hole(); silbot.app.cycle_hole()");
+  await frames(2);
+  s = await stats();
+  check("hole cycles: the next click shows the second hole, then none", s.hole_focus === null && s.scene.hole_marks === base, `${s.hole_focus}, ${s.scene.hole_marks}`);
+  await js("silbot.view.reset()");
+}
+if (await openSim("?scenario=multi&scheduler=synchronous")) {
+  await js("silbot.view.set('structure', 'agents')");
+  let conflicts = 0, drawn = 0;
+  for (let i = 0; i < 60 && !conflicts; i++) {
+    await js("silbot.app.advance(40, 0.05)");
+    s = await stats();
+    if (s.conflicts) { conflicts = s.conflicts; m = await marks(); drawn = m["2:4"] ?? 0; }
+  }
+  check("conflicts: a cell several particles wanted is ringed and each contender has a line to it", conflicts > 0 && drawn >= 2, `${conflicts} conflict cells, ${drawn} danger lines`);
+  await js("silbot.view.set('conflicts', false)");
+  m = await marks();
+  check("conflicts: the marks can be switched off", !m["2:4"], JSON.stringify(m));
+  await js("silbot.view.reset()");
+}
+if (await openSim("?scenario=multi&scheduler=weak_async")) {
+  await js("silbot.view.set('structure', 'agents')");
+  await js("silbot.play(true); silbot.play(false)");
+  for (let i = 0; i < 40; i++) {
+    await js("silbot.app.advance(20, 0.05)");
+    s = await stats();
+    if (s.pending_looks > 0) break;
+  }
+  m = await marks();
+  check("pending looks: under weak_async a ring marks each particle that has looked and not yet acted", s.pending_looks > 0 && m["1:2:dashed"] === undefined && (m["1:2"] ?? 0) >= Math.min(s.pending_looks, 80), `${s.pending_looks} pending, ${JSON.stringify(m)}`);
+  await js("silbot.view.reset()");
+}
+if (await openSim("?scenario=multi")) {
+  await js("silbot.view.set('structure', 'agents')");
+  let seen = null;
+  for (let i = 0; i < 80 && !seen; i++) {
+    await js("silbot.app.advance(10, 0.05)");
+    const found = await js(`(() => { for (let id = 0; id < 60; id++) { silbot.select(id); const d = JSON.parse(silbot.app.inspect_json() ?? "null"); if (d?.pending) return d; } return null; })()`);
+    if (found) seen = found;
+  }
+  await frames(2);
+  s = await stats();
+  check("capsules: an expanded particle is drawn as a capsule with a ghost on the node it reserves", s.scene.pins_and_capsules >= 2, `${s.scene.pins_and_capsules} capsule parts`);
+  check("bond preview: the selection's pending move names the contacts it would break", seen && Array.isArray(seen.pending.breaks), JSON.stringify(seen?.pending));
+  await js("silbot.view.set('capsules', false)");
+  await frames(2);
+  s = await stats();
+  check("capsules: can be switched off", s.scene.pins_and_capsules === 0, `${s.scene.pins_and_capsules}`);
+  await js("silbot.view.reset()");
+}
+if (await openSim("?scenario=multi&communication=circuits&pins=2")) {
+  await js("silbot.view.set('structure', 'agents')");
+  await js("silbot.view.set('capsules', false)");
+  await js("silbot.play(true); silbot.play(false); silbot.app.advance(400, 0.05)");
+  await js("silbot.select(0)");
+  await frames(3);
+  s = await stats();
+  check("pin dots: the selection shows a dot for each pin of each of its 12 faces", s.scene.pins_and_capsules === 24, `${s.scene.pins_and_capsules}`);
+  check("pin dots: the inspector reads the bonded pins", /Pins/.test(await text("inspector")), "");
+  await js("silbot.view.set('pins', false)");
+  await frames(2);
+  s = await stats();
+  check("pin dots: can be switched off", s.scene.pins_and_capsules === 0, `${s.scene.pins_and_capsules}`);
+  await js("silbot.view.reset()");
+}
+
 /* ------------------------------------------------------------------ exports */
 if (await openSim("?scenario=dual&seed=7&orientation=chirality")) {
   const cfg = await js("silbot.runConfig()");

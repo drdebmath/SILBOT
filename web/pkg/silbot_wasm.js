@@ -594,6 +594,15 @@ export class SilbotApp {
         wasm.__wbg_silbotapp_free(ptr, 0);
     }
     /**
+     * Moves the hole whose cycle is drawn in full to the next one (none, hole 1, hole 2, ... none).
+     * Returns its index, or -1 when no hole is focused. A shape without a hole stays at -1.
+     * @returns {number}
+     */
+    cycle_hole() {
+        const ret = wasm.silbotapp_cycle_hole(this.__wbg_ptr);
+        return ret;
+    }
+    /**
      * The hover label: `{ text, x, y }` or `null`.
      * @returns {string}
      */

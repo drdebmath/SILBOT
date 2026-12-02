@@ -13,6 +13,7 @@ export const PRESETS = [
   ["dual", "Two funnels"],
   ["multi", "Three funnels"],
   ["shaft", "Narrow shaft"],
+  ["fill", "Fillable cavity (fills completely)"],
 ];
 const SHAPES = {
   default_tunnel: "the undulating tunnel (no hole)",
@@ -25,7 +26,9 @@ export const TABS = [["setup", "Setup"], ["model", "Model"], ["timing", "Timing"
 
 export const GROUPS = [
   { id: "start", label: "Start & seed", tab: "setup", slot: { id: "funnel_tools", className: "funnel-tools" },
-    describe: (v) => (v.preset === "shaft"
+    describe: (v) => (v.preset === "fill"
+      ? "A one-cell-thick slab cut into the block, filled through one funnel on its top cell until no cavity cell is left (full common orientation)."
+      : v.preset === "shaft"
       ? "A narrow shaft cut into the block, filled through one funnel."
       : `Particles enter through funnels on the top rim and fill ${SHAPES[v.shape] ?? "the cavity"}.`) },
   { id: "topology", label: "Space & topology", tab: "setup" },
@@ -50,7 +53,9 @@ export const SETTINGS = [
     enabledBy: (v) => v.detect_trapped },
   { key: "auto_complete", group: "start", label: "Finish by itself", kind: "switch", value: false,
     hint: "When the cavity is full, or every funnel is blocked and every particle trapped, the funnels are removed and the remaining particles solidify.",
-    note: (v) => (v.auto_complete ? "The run ends on its own." : "The run ends when the cavity is full and no particle is left.") },
+    enabledBy: (v) => v.preset !== "fill",
+    note: (v) => (v.preset === "fill" ? "This scenario always finishes by itself: the cavity fills, then the particles left at the funnel solidify."
+      : v.auto_complete ? "The run ends on its own." : "The run ends when the cavity is full and no particle is left.") },
   { key: "solidify_queue_interval", group: "start", label: "Solidify one every (s)", kind: "range", min: 0.01, max: 0.5, step: 0.01, value: 0.08, more: true,
     hint: "How fast the remaining particles turn into wall, bottom-up, after Force solidify or at the end." },
 
@@ -182,6 +187,14 @@ export const VIEW_SETTINGS = [
     hint: "Cavity cells on the rim of a hole." },
   { key: "trapped", group: "marks", label: "Trapped particles", kind: "switch", value: true,
     hint: "A ring on every idle particle that no push can free." },
+  { key: "conflicts", group: "marks", label: "Conflicts and pending looks", kind: "switch", value: true,
+    hint: "A target cell that several particles wanted in the last tick: the cell is ringed, the winner's line is solid, the others' dashed. With the weak asynchronous scheduler, a ring on each particle that has looked and not yet acted." },
+  { key: "bond_preview", group: "marks", label: "Bonds a move would break", kind: "switch", value: true,
+    hint: "For the selected particle's pending move: a dashed red line to each neighbour that would no longer touch it." },
+  { key: "pins", group: "marks", label: "Pin dots on the faces", kind: "switch", value: true,
+    hint: "With reconfigurable circuits and a particle selected: a dot per pin on each of its 12 faces. Faint: free. Solid: bonded to a neighbour. Lit: its circuit carried a beep." },
+  { key: "capsules", group: "marks", label: "Expanded particles as capsules", kind: "switch", value: true,
+    hint: "A particle that has expanded spans two nodes: the capsule joins them, and a ghost marks the node it has reserved." },
 ];
 export const viewSchema = { GROUPS: VIEW_GROUPS, SETTINGS: VIEW_SETTINGS };
 

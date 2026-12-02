@@ -32,5 +32,7 @@ pub use lattice::{
     analyze_shape_holes, build_shape_cavity, hcp_neighbors, hcp_opposite_port, hcp_port_between,
     LocalFrame, ShapeAnalysis, HCP_NEIGHBOR_COUNT,
 };
-pub use sim::{AgentInspection, RoundStats, SimTelemetry, Simulator};
+pub use sim::{
+    AgentInspection, ConflictRecord, HoleGroup, PinDot, RoundStats, SimTelemetry, Simulator,
+};
 pub use structure::{SolidNode, SolidRole};

@@ -535,6 +535,8 @@ pub enum Preset {
     MultiFunnel,
     /// Compact narrow pocket that rapidly solidifies and hits milestones.
     FastShaft,
+    /// A one-cell-thick slab with the funnel on its top cell: fills to the last cell.
+    FillableCavity,
 }
 
 impl Preset {
@@ -544,6 +546,7 @@ impl Preset {
             "dual" => Self::DualFunnel,
             "multi" => Self::MultiFunnel,
             "shaft" => Self::FastShaft,
+            "fill" => Self::FillableCavity,
             _ => Self::DefaultEmpty,
         }
     }
@@ -555,6 +558,7 @@ impl Preset {
             Self::DualFunnel => "dual",
             Self::MultiFunnel => "multi",
             Self::FastShaft => "shaft",
+            Self::FillableCavity => "fill",
         }
     }
 
@@ -610,6 +614,30 @@ impl Preset {
                         ..SimConfig::default()
                     },
                     vec![GridPos::new(7, 10, 12)],
+                    true,
+                )
+            }
+            Self::FillableCavity => {
+                // A 6-wide, 8-high slab one cell thick, with the funnel on its top cell. The
+                // first particle drops straight into the cavity, and the pile that forms fills
+                // from the bottom without jamming. The "Narrow shaft" does not: its funnel stands
+                // one cell above the top, on the free layer, where a particle never settles, and
+                // the side wings its cavity has make a pile that jams under the funnel.
+                // Complete fills need the full common orientation: the models without one
+                // (`docs/core-schema.md`, "Fillable cavity") leave particles circling.
+                let mut cells = Vec::new();
+                for z in 10..=15 {
+                    for y in 2..=9 {
+                        cells.push([7, y, z]);
+                    }
+                }
+                (
+                    SimConfig {
+                        seed,
+                        cavity_cells: Some(cells),
+                        ..SimConfig::default()
+                    },
+                    vec![GridPos::new(7, 9, 12)],
                     true,
                 )
             }

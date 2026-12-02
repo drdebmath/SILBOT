@@ -117,6 +117,14 @@ struct ViewOptions {
     local_view: bool,
     labels: bool,
     trapped: bool,
+    /// S8: who contended for a cell, and the moves looked at and not yet made.
+    conflicts: bool,
+    /// S8: the bonds the selection's pending move would break.
+    bond_preview: bool,
+    /// S8: the pins of the selection's faces (reconfigurable circuits).
+    pins: bool,
+    /// S8: an expanded particle as a capsule, with the cell it reserves.
+    capsules: bool,
 }
 
 /// What the set of particles in sight depends on: the run, the beat, the camera and the cutaway.
@@ -157,6 +165,8 @@ pub(crate) struct AppState {
     generation: u64,
     derived_generation: u64,
     marks_dirty: bool,
+    /// The hole whose cycle is drawn in full (`SilbotApp::cycle_hole`).
+    hole_focus: Option<usize>,
     trapped: HashSet<u32>,
     component_of: HashMap<u32, usize>,
     // Run
@@ -185,7 +195,7 @@ pub(crate) struct AppState {
     frame_count: u64,
     last_frame_ms: f64,
     /// Instances in the last drawn scene: hole marks, local-view cells, bonds (15 floats each).
-    scene_counts: [usize; 3],
+    scene_counts: [usize; 4],
 }
 
 fn total_agents(sim: &Simulator) -> usize {
@@ -231,6 +241,11 @@ fn build_config(settings: &Map<String, Value>) -> Result<(SimConfig, Preset), St
     let (preset_cfg, _, _) = preset.build(cfg.seed);
     if preset_cfg.cavity_cells.is_some() {
         cfg.cavity_cells = preset_cfg.cavity_cells;
+    }
+    // The fillable cavity fills completely; the particles left over at the funnel then solidify,
+    // so the run ends with `cavity_filled` instead of waiting for them.
+    if matches!(preset, Preset::FillableCavity) {
+        cfg.auto_complete = true;
     }
     // The same bounds as the CLI and the headless runner: a settings object that names an
     // impossible block is an error shown to the reader, not an allocation.
@@ -333,6 +348,7 @@ impl AppState {
         self.rate_accum = 0.0;
         self.seq_cursor = 0;
         self.selected = None;
+        self.hole_focus = None;
         self.hovered_funnel = None;
         self.hovered_agent = None;
         self.hover = None;
@@ -1001,6 +1017,32 @@ impl AppState {
                     );
                 }
             }
+            // One hole's cycle in full (the HUD's Holes row cycles through them): its rim cells
+            // large and in the accent colour, and the hole's own cells as small ghosts.
+            if self.view.holes {
+                if let Some(g) = self.hole_focus.and_then(|i| self.sim.hole_groups().get(i)) {
+                    for &p in &g.rim {
+                        push_sphere(
+                            &mut self.scratch,
+                            world_of(p),
+                            0.46,
+                            pal(Slot::Accent),
+                            0.4,
+                            0.1,
+                        );
+                    }
+                    for &p in g.cells.iter().take(400) {
+                        push_sphere(
+                            &mut self.scratch,
+                            world_of(p),
+                            0.2,
+                            pal(Slot::Suspect),
+                            0.6,
+                            0.0,
+                        );
+                    }
+                }
+            }
             self.renderer.sync_marks(&self.scratch);
             self.scene_counts[0] = self.scratch.len() / silbot_core::SPHERE_INSTANCE_FLOATS;
         }
@@ -1074,8 +1116,31 @@ impl AppState {
             }
             CommunicationModel::Implicit => {}
         }
-        self.renderer.sync_bonds(&self.scratch);
+        // The tubes so far are the bonds; what follows (S8) is counted apart.
         self.scene_counts[2] = self.scratch.len() / silbot_core::SPHERE_INSTANCE_FLOATS;
+        // S8: the pins of the selection's faces; an expanded particle as a capsule.
+        if self.view.pins && matches!(scene.communication(), CommunicationModel::Circuits) {
+            if let Some(id) = self.selected {
+                if let (Some(agent), Some(p)) = (scene.agent(id), self.shown_pos(id)) {
+                    pack_pin_dots(scene, id, agent.pos(), p, &mut self.scratch);
+                }
+            }
+        }
+        if self.view.capsules && self.shown.len() <= 400 {
+            for (_, agent) in scene.active_agent_entries() {
+                if agent.state != AgentState::Expanding {
+                    continue;
+                }
+                let (from, to) = (world_of(agent.pos()), world_of(agent.target_pos()));
+                // The capsule spans the node it leaves and the one it reserves; the reserved
+                // node is a ghost, so the page tells "about to be held" from "held".
+                push_tube(&mut self.scratch, from, to, 0.3, pal(Slot::Moving));
+                push_sphere(&mut self.scratch, to, 0.55, pal(Slot::Accent), 0.5, 0.0);
+            }
+        }
+        self.renderer.sync_bonds(&self.scratch);
+        self.scene_counts[3] =
+            self.scratch.len() / silbot_core::SPHERE_INSTANCE_FLOATS - self.scene_counts[2];
 
         let selected_world = self.selected.and_then(|id| {
             self.shown
@@ -1289,6 +1354,39 @@ impl AppState {
             }
         }
 
+        // S8: who contended for a cell in the last tick (the cell in danger style, the winner's line
+        // solid, the others dashed), and the moves looked at and not yet made (weak_async).
+        if self.view.conflicts {
+            for c in self.sim.last_conflicts().iter().take(60) {
+                let cell = world_of(c.cell);
+                ring(&mut out, cell, 1.0, 4.0, 1.0);
+                for &id in &c.contenders {
+                    if let Some(p) = self.shown_pos(id) {
+                        let won = c.winner == Some(id);
+                        line(&mut out, p, cell, 4.0, if won { 0.0 } else { 1.0 }, 1.0);
+                    }
+                }
+            }
+            for id in self.sim.weak_pending_ids().into_iter().take(80) {
+                if let Some(p) = self.shown_pos(id) {
+                    ring(&mut out, p, 1.35, 2.0, 1.0);
+                }
+            }
+        }
+        // S8: the bonds the selection's pending move would break.
+        if self.view.bond_preview {
+            if let Some((id, p)) = self.selected.and_then(|i| Some((i, self.shown_pos(i)?))) {
+                if let Some(to) = self.sim.pending_move(id) {
+                    for other in self.sim.bonds_broken_by_move(id, to) {
+                        if let Some(q) = self.shown_pos(other) {
+                            line(&mut out, p, q, 4.0, 1.0, 0.0);
+                            ring(&mut out, q, 1.1, 4.0, 1.0);
+                        }
+                    }
+                }
+            }
+        }
+
         // The selection: its ring, and the push chain it is part of.
         if let Some(id) = self.selected {
             if let Some(p) = self.shown_pos(id) {
@@ -1411,6 +1509,8 @@ impl AppState {
             "pos": [info.pos.x, info.pos.y, info.pos.z],
             "world": world_of(info.pos),
             "hole_boundary": self.sim.is_hole_boundary(info.pos),
+            "pending": self.sim.pending_move(id).map(|to| json!({ "cell": [to.x, to.y, to.z], "breaks": self.sim.bonds_broken_by_move(id, to) })),
+            "pins": self.sim.pin_dots(id).iter().fold([0u32; 3], |mut a, d| { a[0] += 1; a[1] += u32::from(d.bonded); a[2] += u32::from(d.beeped); a }),
             "neighbors": neighbors,
             "counts": { "free": free, "particle": held, "wall": wall, "outside": outside },
             "orientation": self.sim.orientation(),
@@ -1489,10 +1589,14 @@ impl AppState {
             "components": self.component_of.values().copied().max().map_or(0, |c| c + 1),
             "circuits": self.sim.last_circuits().len(),
             "beeping_circuits": self.sim.last_circuits().iter().filter(|c| c.beeped).count(),
+            "holes": self.sim.hole_groups().iter().map(|g| json!({ "cells": g.cells.len(), "rim": g.rim.len() })).collect::<Vec<_>>(),
+            "hole_focus": self.hole_focus,
+            "conflicts": self.sim.last_conflicts().len(),
+            "pending_looks": self.sim.weak_pending_ids().len(),
             "telemetry": self.sim.telemetry(),
             "turn": self.turn.is_some(),
             "frames": self.frame_count,
-            "scene": { "particles": self.shown.len(), "hole_marks": self.scene_counts[0], "local_view": self.scene_counts[1], "bonds": self.scene_counts[2] },
+            "scene": { "particles": self.shown.len(), "hole_marks": self.scene_counts[0], "local_view": self.scene_counts[1], "bonds": self.scene_counts[2], "pins_and_capsules": self.scene_counts[3] },
             "last_frame_ms": self.last_frame_ms,
         })
     }
@@ -1546,6 +1650,39 @@ fn label_components(sim: &Simulator) -> HashMap<u32, usize> {
         next += 1;
     }
     component
+}
+
+/// The pins of one particle's faces as small dots on the faces: a bonded pin is solid, one that
+/// carried a beep is lit, a free one is faint. The pins of an edge sit side by side across the face.
+fn pack_pin_dots(sim: &Simulator, id: u32, cell: GridPos, at: [f32; 3], out: &mut Vec<f32>) {
+    let origin = world_of(cell);
+    let ports = silbot_core::hcp_neighbors(cell);
+    let n = f32::from(sim.pins_per_edge());
+    for d in sim.pin_dots(id) {
+        let to = world_of(ports[usize::from(d.port)]);
+        let dir = Vec3::new(to[0] - origin[0], to[1] - origin[1], to[2] - origin[2]).normalize();
+        // A direction across the face, to spread the pins of the edge.
+        let up = if dir.y.abs() > 0.9 {
+            Vec3::new(1.0, 0.0, 0.0)
+        } else {
+            Vec3::new(0.0, 1.0, 0.0)
+        };
+        let side = dir.cross(up).normalize();
+        let off = (f32::from(d.pin) - (n - 1.0) * 0.5) * 0.16;
+        let p = [
+            at[0] + dir.x * 0.5 + side.x * off,
+            at[1] + dir.y * 0.5 + side.y * off,
+            at[2] + dir.z * 0.5 + side.z * off,
+        ];
+        let (slot, size) = if d.beeped {
+            (Slot::Accent, 0.34)
+        } else if d.bonded {
+            (Slot::Done, 0.26)
+        } else {
+            (Slot::Wall, 0.16)
+        };
+        push_sphere(out, p, size, pal(slot), 0.4, 0.1);
+    }
 }
 
 /// Circuits as tubes along the bonded pin edges the core reports (`CircuitSummary::bonds`): a
@@ -1958,6 +2095,10 @@ impl SilbotApp {
             "local_view" => s.view.local_view = flag,
             "labels" => s.view.labels = flag,
             "trapped" => s.view.trapped = flag,
+            "conflicts" => s.view.conflicts = flag,
+            "bond_preview" => s.view.bond_preview = flag,
+            "pins" => s.view.pins = flag,
+            "capsules" => s.view.capsules = flag,
             _ => return Err(JsError::new(&format!("unknown view option {key}"))),
         }
         s.update_clip_bounds();
@@ -2019,6 +2160,23 @@ impl SilbotApp {
     }
 
     // ── Selection and inspection ────────────────────────────────────────────
+
+    /// Moves the hole whose cycle is drawn in full to the next one (none, hole 1, hole 2, ... none).
+    /// Returns its index, or -1 when no hole is focused. A shape without a hole stays at -1.
+    pub fn cycle_hole(&self) -> i32 {
+        let mut s = self.state.borrow_mut();
+        let count = s.sim.hole_groups().len();
+        s.hole_focus = match s.hole_focus {
+            None if count > 0 => Some(0),
+            Some(i) if i + 1 < count => Some(i + 1),
+            _ => None,
+        };
+        s.marks_dirty = true;
+        s.render_frame();
+        s.hole_focus
+            .and_then(|i| i32::try_from(i).ok())
+            .unwrap_or(-1)
+    }
 
     /// Selects particle `id`; a negative id clears the selection.
     pub fn select(&self, id: i32) {
@@ -2211,6 +2369,10 @@ pub fn mount_app(canvas: HtmlCanvasElement, seed_opt: Option<u32>) -> Result<Sil
             local_view: true,
             labels: true,
             trapped: true,
+            conflicts: true,
+            bond_preview: true,
+            pins: true,
+            capsules: true,
         },
         slice_pct: [100.0, 100.0, 100.0],
         agents_buf: Vec::with_capacity(4096),
@@ -2221,6 +2383,7 @@ pub fn mount_app(canvas: HtmlCanvasElement, seed_opt: Option<u32>) -> Result<Sil
         generation: 1,
         derived_generation: 0,
         marks_dirty: true,
+        hole_focus: None,
         trapped: HashSet::new(),
         component_of: HashMap::new(),
         playing: false,
@@ -2244,7 +2407,7 @@ pub fn mount_app(canvas: HtmlCanvasElement, seed_opt: Option<u32>) -> Result<Sil
         last_ts: None,
         frame_count: 0,
         last_frame_ms: 0.0,
-        scene_counts: [0; 3],
+        scene_counts: [0; 4],
     };
 
     initial.resize();
@@ -2454,6 +2617,16 @@ mod tests {
                 "{bad} must be refused"
             );
         }
+    }
+
+    #[test]
+    fn the_fillable_cavity_scenario_brings_its_cavity_and_finishes_by_itself() {
+        let (cfg, preset) = build_config(&settings(json!({"preset": "fill"}))).unwrap();
+        assert_eq!(preset.key(), "fill");
+        assert_eq!(cfg.cavity_cells.map(|c| c.len()), Some(48));
+        assert!(cfg.auto_complete, "the scenario ends by itself");
+        let (plain, _) = build_config(&settings(json!({"preset": "shaft"}))).unwrap();
+        assert!(!plain.auto_complete, "the narrow shaft is unchanged");
     }
 
     #[test]

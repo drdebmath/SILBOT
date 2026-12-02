@@ -28,6 +28,7 @@ use crate::lattice::{
 use crate::rng::Rng;
 use crate::structure::{build_solid_nodes_for_shape, SolidNode};
 use std::collections::{BTreeMap, VecDeque};
+pub use visuals::{ConflictRecord, HoleGroup, PinDot};
 
 /// Diagnostic snapshot of a single agent for the interactive 3D inspector.
 #[derive(Clone, Copy, Debug)]
@@ -191,6 +192,10 @@ pub struct Simulator {
     scheduler_epochs: u64,
     /// `WeakAsync`: moves a particle has looked at (and not yet acted on), by particle id.
     weak_pending: BTreeMap<u32, MoveTarget>,
+    /// The conflicts of the last discrete tick, for the page's pictures.
+    last_conflicts: Vec<ConflictRecord>,
+    /// The holes of the shape, each with its rim.
+    hole_groups: Vec<HoleGroup>,
 
     // --- S#29: Communication ---
     communication: CommunicationModel,
@@ -268,6 +273,10 @@ impl Simulator {
         let mut grid = CellGrid::new(config.block, &cavity_cells);
         let initial_cavity_cells = grid.cavity_count();
         let shape_analysis = analyze_shape_holes(&cavity_cells);
+        let hole_groups = visuals::group_holes(
+            &shape_analysis.hole_cells,
+            &shape_analysis.hole_boundary_cells,
+        );
         for &pos in &shape_analysis.hole_boundary_cells {
             grid.set_hole_boundary(pos.x, pos.y, pos.z);
         }
@@ -315,6 +324,8 @@ impl Simulator {
             fair_epoch_done: Vec::with_capacity(256),
             scheduler_epochs: 0,
             weak_pending: BTreeMap::new(),
+            last_conflicts: Vec::new(),
+            hole_groups,
 
             communication: config.communication,
             circuit_pins_per_edge: config.circuit_pins_per_edge.clamp(1, 4),
@@ -2773,8 +2784,10 @@ impl Simulator {
     pub fn step_discrete(&mut self) -> u64 {
         if self.active_ids.is_empty() {
             self.scheduler_rounds += 1;
+            self.last_conflicts.clear();
             return 0;
         }
+        self.last_conflicts.clear();
 
         let activated = match self.scheduler {
             SchedulerMode::Continuous => return 0,
@@ -2844,7 +2857,7 @@ impl Simulator {
 
         // Phase 2: Deterministic (or randomized) target-conflict resolution.
         let mut winners: Vec<(u32, MoveTarget)> = Vec::with_capacity(proposals.len());
-        for (_pos, contenders) in proposals {
+        for (pos, contenders) in proposals {
             let (winner_id, winner_target) = if contenders.len() == 1 {
                 contenders[0]
             } else {
@@ -2857,6 +2870,13 @@ impl Simulator {
                     contenders[0]
                 }
             };
+            if contenders.len() > 1 {
+                self.last_conflicts.push(ConflictRecord {
+                    cell: pos,
+                    contenders: contenders.iter().map(|&(id, _)| id).collect(),
+                    winner: Some(winner_id),
+                });
+            }
             if self.agents[winner_id as usize].state == AgentState::Solidified {
                 continue;
             }
@@ -2922,6 +2942,11 @@ impl Simulator {
             let occ = self.grid.occupant(target.x, target.y, target.z);
             if self.grid.is_wall(target.x, target.y, target.z) || (occ != NO_AGENT && occ != id) {
                 self.conflict_aborts += 1;
+                self.last_conflicts.push(ConflictRecord {
+                    cell: target.pos(),
+                    contenders: vec![id],
+                    winner: (occ != NO_AGENT && occ != id).then_some(occ),
+                });
                 continue;
             }
             if matches!(self.connectivity, ConnectivityPolicy::Connected)
@@ -3075,6 +3100,9 @@ impl Simulator {
     }
 }
 
+#[path = "visuals.rs"]
+mod visuals;
+
 #[cfg(test)]
 #[path = "push_wave_tests.rs"]
 mod push_wave_tests;
@@ -3086,3 +3114,11 @@ mod contact_graph_tests;
 #[cfg(test)]
 #[path = "audit_fix_tests.rs"]
 mod audit_fix_tests;
+
+#[cfg(test)]
+#[path = "visuals_tests.rs"]
+mod visuals_tests;
+
+#[cfg(test)]
+#[path = "fillable_cavity_tests.rs"]
+mod fillable_cavity_tests;

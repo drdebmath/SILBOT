@@ -180,7 +180,9 @@ function drawHud() {
   const row = (id, show, text) => { $(`${id}_row`).hidden = !show; if (show) $(id).textContent = text; };
   row("hud_rounds", stats.discrete, `${t.scheduler_rounds} · ${t.scheduler_activations}`);
   row("hud_waves", !stats.discrete && t.round_number > 0, `${t.round_number} · ${t.last_round.expanded} · ${t.last_round.contracted}`);
-  row("hud_holes", t.hole_count > 0, `${t.hole_count} (${plural(t.hole_boundary_count, "rim cell")})`);
+  const focus = stats.hole_focus === null ? "" : ` · hole ${stats.hole_focus + 1} shown`;
+  row("hud_holes", t.hole_count > 0, `${t.hole_count} (${plural(t.hole_boundary_count, "rim cell")})${focus}`);
+  $("hud_holes_row").title = "Click to draw one hole's cycle in full: its rim and its own cells. Click again for the next hole, then none.";
   row("hud_components", t.connectivity !== "unchecked" || stats.components > 1, `${Math.max(t.component_count, stats.components)} · ${t.disconnection_events}`);
   row("hud_circuits", t.communication === "circuits", `${stats.circuits} · ${t.circuit_beeps_received}`);
   row("hud_trapped", stats.trapped > 0 || t.trapped_solidified_count > 0, `${stats.trapped} · ${t.trapped_solidified_count}`);
@@ -249,7 +251,10 @@ function syncSelection() {
     const heard = d.neighbors.filter((n) => n.msg).map((n) => `port ${n.local}: ${n.msg}`);
     sees.push(["Messages", heard.length ? heard.join(", ") : "none"]);
   }
-  if (d.communication === "circuits") sees.push(["Beeps heard", String(d.received_beeps)]);
+  if (d.communication === "circuits") {
+    sees.push(["Beeps heard", String(d.received_beeps)]);
+    sees.push(["Pins", `${d.pins[1]} of ${d.pins[0]} bonded · ${d.pins[2]} lit`]);
+  }
   inspector.rows("view", sees);
   drawLocalView(inspector.inset, d, marks);
   inspector.caption("Its own frame: ports 0–5 around it in its plane, 6–8 ahead, 9–11 behind. Ring: free, disc: particle, square: wall.");
@@ -268,6 +273,10 @@ function syncSelection() {
   inspector.rows("memory", memory);
   const next = [["Next", NEXT[d.next] ?? "—"]];
   if (d.target) next.push(["Target", `${cellText(d.target)}${d.target_port === null ? "" : ` · its port ${d.target_port}`}`], ["Progress", `${Math.round(d.progress * 100)}%`]);
+  if (d.pending) {
+    const cut = d.pending.breaks;
+    next.push(["Bonds it breaks", cut.length ? `${plural(cut.length, "contact")}: ${cut.map((o) => `particle ${o}`).join(", ")}` : "none"]);
+  }
   if (d.pushed_by !== null) next.push(["Pushed by", `particle ${d.pushed_by}`]);
   if (d.pushes !== null) next.push(["Pushes", `particle ${d.pushes}`]);
   inspector.rows("next", next);
@@ -425,7 +434,7 @@ function caseQuery(speed = playback.value) {
     aliases: LINK_ALIASES,
     defaultSpeed: stats?.discrete ? "turn:1" : DEFAULT_SPEED,
     // A setting that is not in use says nothing about the run.
-    omit: (s, v) => (s.showIf && !s.showIf(v)) || (s.key === "shape" && v.preset === "shaft"),
+    omit: (s, v) => (s.showIf && !s.showIf(v)) || (s.key === "shape" && (v.preset === "shaft" || v.preset === "fill")),
     extra: (parts) => {
       if (!app) return;
       const funnels = app.funnels_json();
@@ -503,6 +512,7 @@ $("step_time").addEventListener("click", () => step("second"));
 $("reset").addEventListener("click", reset);
 playback.addEventListener("change", () => { try { setPlayback(playback.value); } catch (e) { say(e); } });
 $("algorithm").addEventListener("change", (e) => settings.set("preset", e.target.value));
+$("hud_holes_row").addEventListener("click", () => { app?.cycle_hole(); syncRun(); });
 $("autofill").addEventListener("click", () => { app?.set_autofill(!stats.is_auto_filling); syncRun(); });
 $("inject").addEventListener("click", () => { app?.inject(); syncRun(); });
 $("toggle_settings").addEventListener("click", () => togglePanel("settings"));
