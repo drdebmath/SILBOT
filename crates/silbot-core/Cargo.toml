@@ -1,0 +1,21 @@
+[package]
+name = "silbot-core"
+description = "Deterministic, zero-allocation 3D HCP lattice programmable matter simulation core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+serde = ["dep:serde"]
+
+[dependencies]
+libm.workspace = true
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+silbot-core = { path = ".", features = ["serde"] }
+
+[lints]
+workspace = true

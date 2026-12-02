@@ -1,0 +1,600 @@
+{
+  "config": {
+    "seed": 7,
+    "steps": 5000,
+    "dt": 0.1,
+    "funnels": [
+      [
+        3,
+        10,
+        5
+      ],
+      [
+        10,
+        10,
+        15
+      ],
+      [
+        7,
+        10,
+        0
+      ]
+    ],
+    "trace_every": 1000,
+    "include_agents": true
+  },
+  "expected": {
+    "ok": true,
+    "seed": 7,
+    "steps_requested": 5000,
+    "dt": 0.1,
+    "block": {
+      "width": 14,
+      "height": 12,
+      "depth": 30
+    },
+    "funnels": [
+      {
+        "x": 3,
+        "y": 10,
+        "z": 5
+      },
+      {
+        "x": 10,
+        "y": 10,
+        "z": 15
+      },
+      {
+        "x": 7,
+        "y": 10,
+        "z": 0
+      }
+    ],
+    "initial_cavity_cells": 1137,
+    "entry_nodes_count": 29,
+    "solidified_count": 0,
+    "remaining_cavity_cells": 1137,
+    "fill_fraction": 0,
+    "active_agents": 45,
+    "occupied_cells": 45,
+    "logs": [
+      "Funnel placed at Grid(3, 10, 5)",
+      "Funnel placed at Grid(10, 10, 15)",
+      "Funnel placed at Grid(7, 10, 0)"
+    ],
+    "trace": [
+      {
+        "step": 1000,
+        "t": 100,
+        "active": 42,
+        "solidified": 0,
+        "remaining_cavity": 1137
+      },
+      {
+        "step": 2000,
+        "t": 200,
+        "active": 45,
+        "solidified": 0,
+        "remaining_cavity": 1137
+      },
+      {
+        "step": 3000,
+        "t": 300,
+        "active": 45,
+        "solidified": 0,
+        "remaining_cavity": 1137
+      },
+      {
+        "step": 4000,
+        "t": 400,
+        "active": 45,
+        "solidified": 0,
+        "remaining_cavity": 1137
+      },
+      {
+        "step": 5000,
+        "t": 500,
+        "active": 45,
+        "solidified": 0,
+        "remaining_cavity": 1137
+      }
+    ],
+    "agents": [
+      {
+        "x": 7,
+        "y": 5,
+        "z": 1,
+        "state": "CONTRACTED",
+        "target": [
+          7,
+          5,
+          1
+        ]
+      },
+      {
+        "x": 5,
+        "y": 3,
+        "z": 16,
+        "state": "CONTRACTED",
+        "target": [
+          5,
+          3,
+          16
+        ]
+      },
+      {
+        "x": 8,
+        "y": 4,
+        "z": 4,
+        "state": "CONTRACTED",
+        "target": [
+          8,
+          4,
+          4
+        ]
+      },
+      {
+        "x": 6,
+        "y": 5,
+        "z": 1,
+        "state": "CONTRACTED",
+        "target": [
+          6,
+          5,
+          1
+        ]
+      },
+      {
+        "x": 5,
+        "y": 3,
+        "z": 17,
+        "state": "CONTRACTED",
+        "target": [
+          5,
+          3,
+          17
+        ]
+      },
+      {
+        "x": 7,
+        "y": 5,
+        "z": 4,
+        "state": "CONTRACTED",
+        "target": [
+          7,
+          5,
+          4
+        ]
+      },
+      {
+        "x": 5,
+        "y": 3,
+        "z": 18,
+        "state": "CONTRACTED",
+        "target": [
+          5,
+          3,
+          18
+        ]
+      },
+      {
+        "x": 7,
+        "y": 5,
+        "z": 3,
+        "state": "CONTRACTED",
+        "target": [
+          7,
+          5,
+          3
+        ]
+      },
+      {
+        "x": 6,
+        "y": 5,
+        "z": 2,
+        "state": "CONTRACTED",
+        "target": [
+          6,
+          5,
+          2
+        ]
+      },
+      {
+        "x": 5,
+        "y": 3,
+        "z": 19,
+        "state": "CONTRACTED",
+        "target": [
+          5,
+          3,
+          19
+        ]
+      },
+      {
+        "x": 7,
+        "y": 5,
+        "z": 2,
+        "state": "CONTRACTED",
+        "target": [
+          7,
+          5,
+          2
+        ]
+      },
+      {
+        "x": 6,
+        "y": 5,
+        "z": 3,
+        "state": "CONTRACTED",
+        "target": [
+          6,
+          5,
+          3
+        ]
+      },
+      {
+        "x": 5,
+        "y": 3,
+        "z": 20,
+        "state": "CONTRACTED",
+        "target": [
+          5,
+          3,
+          20
+        ]
+      },
+      {
+        "x": 7,
+        "y": 5,
+        "z": 0,
+        "state": "CONTRACTED",
+        "target": [
+          7,
+          5,
+          0
+        ]
+      },
+      {
+        "x": 6,
+        "y": 6,
+        "z": 4,
+        "state": "CONTRACTED",
+        "target": [
+          6,
+          6,
+          4
+        ]
+      },
+      {
+        "x": 5,
+        "y": 3,
+        "z": 21,
+        "state": "CONTRACTED",
+        "target": [
+          5,
+          3,
+          21
+        ]
+      },
+      {
+        "x": 7,
+        "y": 6,
+        "z": 0,
+        "state": "CONTRACTED",
+        "target": [
+          7,
+          6,
+          0
+        ]
+      },
+      {
+        "x": 5,
+        "y": 7,
+        "z": 4,
+        "state": "CONTRACTED",
+        "target": [
+          5,
+          7,
+          4
+        ]
+      },
+      {
+        "x": 6,
+        "y": 3,
+        "z": 21,
+        "state": "CONTRACTED",
+        "target": [
+          6,
+          3,
+          21
+        ]
+      },
+      {
+        "x": 7,
+        "y": 7,
+        "z": 0,
+        "state": "CONTRACTED",
+        "target": [
+          7,
+          7,
+          0
+        ]
+      },
+      {
+        "x": 5,
+        "y": 8,
+        "z": 4,
+        "state": "CONTRACTED",
+        "target": [
+          5,
+          8,
+          4
+        ]
+      },
+      {
+        "x": 6,
+        "y": 3,
+        "z": 20,
+        "state": "CONTRACTED",
+        "target": [
+          6,
+          3,
+          20
+        ]
+      },
+      {
+        "x": 7,
+        "y": 8,
+        "z": 0,
+        "state": "CONTRACTED",
+        "target": [
+          7,
+          8,
+          0
+        ]
+      },
+      {
+        "x": 5,
+        "y": 9,
+        "z": 4,
+        "state": "CONTRACTED",
+        "target": [
+          5,
+          9,
+          4
+        ]
+      },
+      {
+        "x": 6,
+        "y": 3,
+        "z": 19,
+        "state": "CONTRACTED",
+        "target": [
+          6,
+          3,
+          19
+        ]
+      },
+      {
+        "x": 7,
+        "y": 9,
+        "z": 0,
+        "state": "CONTRACTED",
+        "target": [
+          7,
+          9,
+          0
+        ]
+      },
+      {
+        "x": 6,
+        "y": 3,
+        "z": 18,
+        "state": "CONTRACTED",
+        "target": [
+          6,
+          3,
+          18
+        ]
+      },
+      {
+        "x": 5,
+        "y": 10,
+        "z": 4,
+        "state": "CONTRACTED",
+        "target": [
+          5,
+          10,
+          4
+        ]
+      },
+      {
+        "x": 7,
+        "y": 10,
+        "z": 0,
+        "state": "CONTRACTED",
+        "target": [
+          7,
+          10,
+          0
+        ]
+      },
+      {
+        "x": 6,
+        "y": 3,
+        "z": 17,
+        "state": "CONTRACTED",
+        "target": [
+          6,
+          3,
+          17
+        ]
+      },
+      {
+        "x": 5,
+        "y": 11,
+        "z": 5,
+        "state": "CONTRACTED",
+        "target": [
+          5,
+          11,
+          5
+        ]
+      },
+      {
+        "x": 7,
+        "y": 11,
+        "z": 0,
+        "state": "CONTRACTED",
+        "target": [
+          7,
+          11,
+          0
+        ]
+      },
+      {
+        "x": 6,
+        "y": 3,
+        "z": 16,
+        "state": "CONTRACTED",
+        "target": [
+          6,
+          3,
+          16
+        ]
+      },
+      {
+        "x": 4,
+        "y": 11,
+        "z": 5,
+        "state": "CONTRACTED",
+        "target": [
+          4,
+          11,
+          5
+        ]
+      },
+      {
+        "x": 6,
+        "y": 3,
+        "z": 15,
+        "state": "CONTRACTED",
+        "target": [
+          6,
+          3,
+          15
+        ]
+      },
+      {
+        "x": 3,
+        "y": 11,
+        "z": 5,
+        "state": "CONTRACTED",
+        "target": [
+          3,
+          11,
+          5
+        ]
+      },
+      {
+        "x": 7,
+        "y": 4,
+        "z": 15,
+        "state": "CONTRACTED",
+        "target": [
+          7,
+          4,
+          15
+        ]
+      },
+      {
+        "x": 8,
+        "y": 5,
+        "z": 15,
+        "state": "CONTRACTED",
+        "target": [
+          8,
+          5,
+          15
+        ]
+      },
+      {
+        "x": 8,
+        "y": 6,
+        "z": 15,
+        "state": "CONTRACTED",
+        "target": [
+          8,
+          6,
+          15
+        ]
+      },
+      {
+        "x": 8,
+        "y": 7,
+        "z": 15,
+        "state": "CONTRACTED",
+        "target": [
+          8,
+          7,
+          15
+        ]
+      },
+      {
+        "x": 8,
+        "y": 8,
+        "z": 15,
+        "state": "CONTRACTED",
+        "target": [
+          8,
+          8,
+          15
+        ]
+      },
+      {
+        "x": 8,
+        "y": 9,
+        "z": 15,
+        "state": "CONTRACTED",
+        "target": [
+          8,
+          9,
+          15
+        ]
+      },
+      {
+        "x": 8,
+        "y": 10,
+        "z": 15,
+        "state": "CONTRACTED",
+        "target": [
+          8,
+          10,
+          15
+        ]
+      },
+      {
+        "x": 9,
+        "y": 11,
+        "z": 15,
+        "state": "CONTRACTED",
+        "target": [
+          9,
+          11,
+          15
+        ]
+      },
+      {
+        "x": 10,
+        "y": 11,
+        "z": 15,
+        "state": "CONTRACTED",
+        "target": [
+          10,
+          11,
+          15
+        ]
+      }
+    ]
+  }
+}

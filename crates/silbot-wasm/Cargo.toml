@@ -1,0 +1,51 @@
+[package]
+name = "silbot-wasm"
+description = "WebAssembly bindings and pure-Rust WebGL2 3D renderer for SILBOT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+silbot-core = { workspace = true, features = ["serde"] }
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen.workspace = true
+js-sys.workspace = true
+web-sys = { workspace = true, features = [
+    "Window",
+    "Document",
+    "NodeList",
+    "Text",
+    "Element",
+    "HtmlElement",
+    "HtmlCanvasElement",
+    "HtmlButtonElement",
+    "HtmlInputElement",
+    "HtmlSelectElement",
+    "HtmlAnchorElement",
+    "CssStyleDeclaration",
+    "DomRect",
+    "DomTokenList",
+    "Storage",
+    "MediaQueryList",
+    "EventTarget",
+    "Event",
+    "MouseEvent",
+    "PointerEvent",
+    "WheelEvent",
+    "KeyboardEvent",
+    "Performance",
+    "WebGl2RenderingContext",
+    "WebGlProgram",
+    "WebGlShader",
+    "WebGlBuffer",
+    "WebGlVertexArrayObject",
+    "WebGlUniformLocation",
+    "console",
+] }
+
+[lints]
+workspace = true

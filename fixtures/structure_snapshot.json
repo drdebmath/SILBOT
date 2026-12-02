@@ -1,0 +1,89 @@
+{
+  "cavity_count": 1137,
+  "entry_nodes_count": 29,
+  "solid_count": 3903,
+  "top_clickable_count": 516,
+  "color_counts": {
+    "0xe2e8f0": 2688,
+    "0x94a3b8": 489,
+    "0x8a7a9e": 330,
+    "0xb4a4c4": 396
+  },
+  "sample_nodes": [
+    {
+      "index": 0,
+      "node": {
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "isCutEdge": false
+      },
+      "world": [
+        0,
+        0,
+        0
+      ],
+      "color": 14870768
+    },
+    {
+      "index": 1,
+      "node": {
+        "x": 1,
+        "y": 0,
+        "z": 0,
+        "isCutEdge": false
+      },
+      "world": [
+        1,
+        0,
+        0
+      ],
+      "color": 14870768
+    },
+    {
+      "index": 100,
+      "node": {
+        "x": 11,
+        "y": 7,
+        "z": 0,
+        "isCutEdge": false
+      },
+      "world": [
+        11.5,
+        6.06217782649107,
+        0
+      ],
+      "color": 9741240
+    },
+    {
+      "index": 1000,
+      "node": {
+        "x": 0,
+        "y": 9,
+        "z": 7,
+        "isCutEdge": false
+      },
+      "world": [
+        1,
+        8.08290376865476,
+        5.715476066494081
+      ],
+      "color": 14870768
+    },
+    {
+      "index": 3902,
+      "node": {
+        "x": 13,
+        "y": 11,
+        "z": 29,
+        "isCutEdge": false
+      },
+      "world": [
+        14,
+        9.814954576223638,
+        23.67840084690405
+      ],
+      "color": 11838660
+    }
+  ]
+}

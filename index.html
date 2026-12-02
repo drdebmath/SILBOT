@@ -2,47 +2,223 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>SILBOT — Programmable Matter Simulator</title>
-  <link rel="stylesheet" href="css/styles.css">
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+  <meta name="description" content="3D HCP lattice programmable matter simulator running Rust + WebGL2 in WebAssembly.">
+  <script>
+    (() => {
+      let t = "light";
+      try { t = localStorage.getItem("silbot-theme") || "light"; } catch {}
+      if (t === "dark") document.documentElement.dataset.theme = "dark";
+    })();
+  </script>
+  <link rel="stylesheet" href="web/styles.css">
 </head>
 <body>
-  <div id="canvas-container"></div>
+  <div id="canvas-container" aria-label="3D simulation canvas"></div>
 
-  <div id="ui-overlay" class="side-panel">
-    <h1>Programmable Matter Simulator</h1>
-    <p>Click on the top of the structure (purple nodes) to place a funnel.</p>
-    <hr class="divider">
-    
-    <div class="stats-container">
-        <p>Active Agents: <span id="agent-count" class="stat">0</span></p>
-        <p>Solidified Walls: <span id="sim-step" class="stat">0</span></p>
+  <!-- Top floating simulation toolbar -->
+  <header id="toolbar" class="panel keep" role="toolbar" aria-label="Simulation controls">
+    <div class="brand" title="SILBOT Rust/WebGL2">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <span>SILBOT</span>
     </div>
+    <select id="preset" aria-label="Scenario preset" title="Scenario preset">
+      <option value="default">Default Cavity</option>
+      <option value="dual">Dual Funnel</option>
+      <option value="multi">3-Funnel Flow</option>
+      <option value="shaft">Fast Shaft (Solidify)</option>
+    </select>
+    <div class="divider"></div>
+    <button id="btn-play" class="btn primary" type="button" title="Play / Pause (Space)" aria-label="Play or pause">
+      <span class="ico" id="ico-play">⏸</span><span class="label" id="lbl-play">Pause</span>
+    </button>
+    <button id="btn-step" class="btn" type="button" title="Step one tick (→)" aria-label="Step one tick">
+      <span class="ico">⏭</span><span class="label">Step</span>
+    </button>
+    <button id="btn-autofill" class="btn accent-green" type="button" disabled title="Toggle automatic particle injection (A)" aria-label="Toggle auto-fill">
+      <span class="ico">⬇</span><span class="label" id="lbl-autofill">Auto-Fill</span>
+    </button>
+    <button id="btn-inject" class="btn" type="button" disabled title="Inject one particle per funnel (I)" aria-label="Inject one particle">
+      <span class="ico">+1</span>
+    </button>
+    <button id="btn-reset" class="btn" type="button" title="Reset simulation (R)" aria-label="Reset simulation">
+      <span class="ico">↺</span><span class="label">Reset</span>
+    </button>
+    <select id="speed" aria-label="Playback speed" title="Simulation speed multiplier">
+      <option value="0.25">0.25×</option>
+      <option value="1" selected>1×</option>
+      <option value="3">3×</option>
+      <option value="10">10×</option>
+      <option value="25">25×</option>
+      <option value="60">Max</option>
+    </select>
+    <div class="divider"></div>
+    <button id="btn-controls" class="btn" type="button" aria-pressed="true" title="View, cutaway & parameters (S)" aria-label="Controls and cutaway">
+      <span class="ico">⚙</span><span class="label">Controls</span>
+    </button>
+    <button id="btn-log" class="btn" type="button" aria-pressed="false" title="Event log (L)" aria-label="Event log">
+      <span class="ico">▤</span><span class="label">Log</span><span id="log-badge" class="badge" hidden>0</span>
+    </button>
+  </header>
 
-    <div id="controls">
-      <div class="btn-group">
-        <button class="btn" id="btn-autofill" type="button" disabled>Start Auto-Fill</button>
+  <!-- Compact live telemetry HUD -->
+  <section id="hud" class="panel" aria-label="Simulation status" aria-live="polite">
+    <div class="hud-head">
+      <span class="hud-title">Cavity Fill</span>
+      <span id="hud-pct" class="hud-pct num">0.0%</span>
+    </div>
+    <div class="progress" aria-hidden="true"><div id="hud-bar"></div></div>
+    <div class="hud-grid">
+      <div class="hud-metric"><span class="k">Active</span><span id="agent-count" class="v num">0</span></div>
+      <div class="hud-metric"><span class="k">Solid</span><span id="sim-step" class="v num">0</span></div>
+      <div class="hud-metric hud-extra"><span class="k">Open</span><span id="cavity-rem" class="v num">1137</span></div>
+      <div class="hud-metric hud-extra"><span class="k">Funnels</span><span id="funnel-count" class="v num">0</span></div>
+      <div class="hud-metric hud-extra"><span class="k">Time</span><span id="sim-time" class="v num">0.0s</span></div>
+      <div class="hud-metric hud-extra"><span class="k">Frame</span><span id="perf-ms" class="v num">0.0ms</span></div>
+    </div>
+    <div id="hud-hint" class="hud-hint">Click purple top nodes to place a funnel.</div>
+  </section>
+
+  <!-- Left controls & cutaway drawer (bottom sheet on phones) -->
+  <aside id="controls-drawer" class="panel drawer" aria-label="View, cutaway and parameters">
+    <div class="panel-head">
+      <h2>View &amp; Controls</h2>
+      <button id="close-controls" class="btn small icon-only" type="button" aria-label="Close controls">✕</button>
+    </div>
+    <div class="drawer-body">
+      <div class="section">
+        <div class="section-label">Structure Display</div>
+        <div id="view-mode" class="segmented" role="group" aria-label="Structure visibility mode">
+          <button type="button" class="seg active" data-mode="full">Full</button>
+          <button type="button" class="seg" data-mode="shell">Shell</button>
+          <button type="button" class="seg" data-mode="xray">X-Ray</button>
+          <button type="button" class="seg" data-mode="agents">Agents</button>
+        </div>
+        <label class="toggle-row">
+          <input type="checkbox" id="chk-cavity">
+          <span>Show unfilled cavity markers</span>
+        </label>
+      </div>
+
+      <div class="section">
+        <div class="section-head">
+          <span class="section-label">3D Cutaway Slice</span>
+          <button id="btn-slice-reset" class="link-btn" type="button">Reset</button>
+        </div>
+        <div class="slider-row">
+          <label for="slice-z">Depth Z</label>
+          <input id="slice-z" type="range" min="0" max="100" value="100">
+          <span id="slice-z-val" class="num val">100%</span>
+        </div>
+        <div class="slider-row">
+          <label for="slice-y">Height Y</label>
+          <input id="slice-y" type="range" min="0" max="100" value="100">
+          <span id="slice-y-val" class="num val">100%</span>
+        </div>
+        <div class="slider-row">
+          <label for="slice-x">Width X</label>
+          <input id="slice-x" type="range" min="0" max="100" value="100">
+          <span id="slice-x-val" class="num val">100%</span>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-label">Parameters</div>
+        <div class="field-row">
+          <label for="inp-seed">RNG Seed</label>
+          <div class="seed-group">
+            <input id="inp-seed" type="number" min="1" max="4294967295" value="42">
+            <button id="btn-seed-rand" class="btn small" type="button" title="Randomize seed &amp; reset">🎲</button>
+          </div>
+        </div>
+        <div class="slider-row">
+          <label for="inp-spawn">Spawn Δt</label>
+          <input id="inp-spawn" type="range" min="5" max="100" value="30">
+          <span id="inp-spawn-val" class="num val">0.30s</span>
+        </div>
+        <div class="slider-row">
+          <label for="inp-speed">Agent Spd</label>
+          <input id="inp-speed" type="range" min="4" max="40" value="12">
+          <span id="inp-speed-val" class="num val">1.2×</span>
+        </div>
+      </div>
+
+      <div class="section actions-row">
+        <button id="btn-clear-funnels" class="btn small outline" type="button">Clear Funnels</button>
+        <button id="btn-reset-all" class="btn small outline danger-text" type="button">Clear All</button>
       </div>
     </div>
+  </aside>
 
-    <hr class="divider">
-    
-    <div id="event-log-wrapper">
+  <!-- Collapsible Event Log drawer -->
+  <aside id="log-drawer" class="panel drawer" hidden aria-label="Event log">
+    <div class="panel-head">
       <h2>Event Log</h2>
-      <div id="event-log">
-        </div>
+      <div class="head-actions">
+        <button id="btn-clear-log" class="link-btn" type="button">Clear</button>
+        <button id="close-log" class="btn small icon-only" type="button" aria-label="Close event log">✕</button>
+      </div>
+    </div>
+    <div id="event-log"></div>
+  </aside>
+
+  <!-- Floating Agent Inspector (click/tap any active agent) -->
+  <section id="inspector" class="panel" hidden aria-label="Selected agent inspector">
+    <div class="panel-head">
+      <div class="insp-title">
+        <span id="insp-swatch" class="swatch"></span>
+        <h3 id="insp-heading">Agent #0</h3>
+        <span id="insp-state" class="state-pill">CONTRACTED</span>
+      </div>
+      <button id="close-inspector" class="btn small icon-only" type="button" aria-label="Close inspector">✕</button>
+    </div>
+    <dl id="insp-dl" class="insp-grid"></dl>
+  </section>
+
+  <!-- Bottom floating camera & view tools -->
+  <nav id="view-tools" class="panel" aria-label="Camera and view tools">
+    <button class="btn small cam-btn" data-cam="iso" type="button" title="Isometric view (1)">Iso</button>
+    <button class="btn small cam-btn" data-cam="top" type="button" title="Top-down view (2)">Top</button>
+    <button class="btn small cam-btn" data-cam="front" type="button" title="Front tunnel view (3)">Front</button>
+    <button class="btn small cam-btn" data-cam="side" type="button" title="Side cutaway view (4)">Side</button>
+    <div class="divider"></div>
+    <button id="btn-theme" class="btn small" type="button" title="Toggle light/dark theme (T)" aria-label="Toggle theme">◐</button>
+    <button id="btn-clean" class="btn small" type="button" title="Hide / show UI panels (H)" aria-label="Toggle clean view">👁</button>
+    <button id="btn-png" class="btn small" type="button" title="Save screenshot PNG (E)" aria-label="Export PNG">PNG</button>
+    <button id="btn-json" class="btn small" type="button" title="Download silbot-cli JSON config" aria-label="Export JSON">JSON</button>
+    <button id="btn-help" class="btn small" type="button" title="Shortcuts &amp; touch guide (?)" aria-label="Help">?</button>
+  </nav>
+
+  <!-- Clean-mode restore pill (visible only when UI is hidden with H) -->
+  <button id="btn-restore-ui" class="panel btn small" type="button" hidden>Show UI (H)</button>
+
+  <div id="hover-tip" hidden></div>
+  <div id="toast" hidden role="status"></div>
+
+  <!-- Help & touch guide modal -->
+  <div id="help-modal" class="overlay" hidden>
+    <div class="panel dialog" role="dialog" aria-modal="true" aria-labelledby="help-title">
+      <div class="panel-head">
+        <h2 id="help-title">Controls &amp; Shortcuts</h2>
+        <button id="close-help" class="btn small icon-only" type="button" aria-label="Close help">✕</button>
+      </div>
+      <div class="keys">
+        <span class="combo"><kbd>Click / Tap</kbd></span><span>Purple top node: place or remove funnel · Agent: inspect</span>
+        <span class="combo"><kbd>Drag / 1-finger</kbd></span><span>Orbit 3D camera</span>
+        <span class="combo"><kbd>Right-drag / 2-finger</kbd></span><span>Pan &amp; pinch-zoom camera</span>
+        <span class="combo"><kbd>Space</kbd></span><span>Play / Pause simulation</span>
+        <span class="combo"><kbd>→</kbd></span><span>Step one tick</span>
+        <span class="combo"><kbd>A</kbd> / <kbd>I</kbd></span><span>Toggle Auto-Fill / Inject +1 particle</span>
+        <span class="combo"><kbd>R</kbd></span><span>Reset simulation</span>
+        <span class="combo"><kbd>1</kbd>–<kbd>4</kbd></span><span>Camera presets (Iso, Top, Front, Side)</span>
+        <span class="combo"><kbd>S</kbd> / <kbd>L</kbd></span><span>Toggle Controls / Event Log drawer</span>
+        <span class="combo"><kbd>T</kbd> / <kbd>H</kbd></span><span>Toggle Theme / Hide all panels</span>
+        <span class="combo"><kbd>E</kbd> / <kbd>Esc</kbd></span><span>Export PNG / Close inspector or modal</span>
+      </div>
     </div>
   </div>
 
-  <script src="js/config.js"></script>
-  <script src="js/lattice.js"></script>
-  <script src="js/scene.js"></script>
-  <script src="js/structure.js"></script>
-  <script src="js/agent.js"></script>
-  <script src="js/simulator.js"></script>
-  <script src="js/ui.js"></script>
-  <script src="js/main.js"></script>
+  <script type="module" src="web/app.js"></script>
 </body>
 </html>

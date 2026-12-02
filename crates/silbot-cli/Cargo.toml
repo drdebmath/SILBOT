@@ -1,0 +1,18 @@
+[package]
+name = "silbot-cli"
+description = "Native headless CLI runner and benchmark tool for SILBOT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "silbot"
+path = "src/main.rs"
+
+[dependencies]
+silbot-core = { workspace = true, features = ["serde"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
