@@ -1630,6 +1630,98 @@ impl Simulator {
         ahead.state != AgentState::Solidified && ahead.pos() == agent.target_pos()
     }
 
+    /// `PushOrder::Outward`: particle `x` leaves its push chain (it solidifies, or its
+    /// planned move is refused). Planned particles ahead of it, which only it would have
+    /// pushed, drop their plans and release the reserved free cell; its own plan is
+    /// dropped; and every particle behind it, which can no longer move into its node,
+    /// is retracted to its own node (`release_followers`).
+    fn break_chain(&mut self, x: u32) {
+        let xa = self.agents[x as usize];
+        if xa.state == AgentState::Expanding && xa.waits_for != NO_AGENT {
+            // `x` will not enter the node of the particle it pushes: that node is the
+            // pushed particle's alone again.
+            let a = self.agents[xa.waits_for as usize];
+            if a.state != AgentState::Solidified && a.pos() == xa.target_pos() {
+                self.grid.set_occupant(a.x, a.y, a.z, xa.waits_for);
+            }
+        }
+        let mut ahead = xa.waits_for;
+        while ahead != NO_AGENT {
+            let a = self.agents[ahead as usize];
+            if !a.is_idle() || a.planned.is_none() || a.state == AgentState::Solidified {
+                break; // already moving on its own: it finishes its move
+            }
+            self.cancel_plan(ahead);
+            ahead = a.waits_for;
+        }
+        self.cancel_plan(x);
+        self.release_followers(x);
+    }
+
+    /// Drops `id`'s planned move and reservation; `id` holds its own node again.
+    fn cancel_plan(&mut self, id: u32) {
+        let a = self.agents[id as usize];
+        if let Some(p) = a.planned {
+            self.grid.clear_occupant_if(p.x, p.y, p.z, id);
+        }
+        let agent = &mut self.agents[id as usize];
+        agent.planned = None;
+        agent.waits_for = NO_AGENT;
+        if agent.is_idle() {
+            self.grid.set_occupant(a.x, a.y, a.z, id);
+        }
+    }
+
+    /// `PushOrder::Outward`: every particle waiting for `x` (directly or through
+    /// others) gives up: a planned one drops its plan, and one expanding into the node
+    /// of the particle it waits for is retracted to its own node.
+    fn release_followers(&mut self, x: u32) {
+        let mut stack = vec![x];
+        while let Some(ahead_id) = stack.pop() {
+            let ahead = self.agents[ahead_id as usize];
+            for idx in 0..self.active_ids.len() {
+                let id = self.active_ids[idx];
+                let b = self.agents[id as usize];
+                if id == ahead_id || b.waits_for != ahead_id {
+                    continue;
+                }
+                if b.state == AgentState::Expanding && b.target_pos() == ahead.pos() {
+                    self.retract_expansion(id, ahead_id);
+                } else {
+                    self.cancel_plan(id);
+                }
+                stack.push(id);
+            }
+        }
+    }
+
+    /// Undoes an expansion that has not handed off: the particle is contracted on its
+    /// own node again. If `ahead` (the particle whose node it was expanding into) is
+    /// still live on that node, the node is its again; otherwise it is left free.
+    fn retract_expansion(&mut self, id: u32, ahead: u32) {
+        let b = self.agents[id as usize];
+        let t = b.target_pos();
+        self.grid.clear_occupant_if(t.x, t.y, t.z, id);
+        if ahead != NO_AGENT {
+            let a = self.agents[ahead as usize];
+            if a.state != AgentState::Solidified && a.pos() == t {
+                self.grid.set_occupant(t.x, t.y, t.z, ahead);
+            }
+        }
+        let agent = &mut self.agents[id as usize];
+        agent.state = AgentState::Contracted;
+        agent.progress = 0.0;
+        agent.target_x = agent.x;
+        agent.target_y = agent.y;
+        agent.target_z = agent.z;
+        agent.prev_x = agent.x;
+        agent.prev_y = agent.y;
+        agent.prev_z = agent.z;
+        agent.planned = None;
+        agent.waits_for = NO_AGENT;
+        self.grid.set_occupant(b.x, b.y, b.z, id);
+    }
+
     /// Advances the round clock by `dt` and closes every round the frame covers, in
     /// O(1) whatever the round length. Reporting only: it never changes the run. A
     /// non-finite or non-positive round length, or a non-finite frame time, closes no
@@ -2215,6 +2307,14 @@ impl Simulator {
     }
 
     fn make_solid(&mut self, agent_id: u32, remove_from_active: bool) {
+        if self.agents[agent_id as usize].state == AgentState::Solidified {
+            return;
+        }
+        if matches!(self.push_order, PushOrder::Outward) {
+            // A solidified particle leaves its push chain: nobody may move into its
+            // cell, and nothing ahead of it will be pushed any more.
+            self.break_chain(agent_id);
+        }
         let (x, y, z, tx, ty, tz) = {
             let agent = &mut self.agents[agent_id as usize];
             if agent.state == AgentState::Solidified {
@@ -2537,6 +2637,17 @@ impl Simulator {
             let speed = self.agent_speed;
             for read in 0..len {
                 let id = self.active_ids[read];
+                if outward {
+                    // Recheck the destination before handing over occupancy: an
+                    // expansion never completes into a solidified (wall) cell.
+                    let a = self.agents[id as usize];
+                    if a.state == AgentState::Expanding
+                        && self.grid.is_wall(a.target_x, a.target_y, a.target_z)
+                    {
+                        self.retract_expansion(id, NO_AGENT);
+                        self.release_followers(id);
+                    }
+                }
                 let hold = outward && self.must_hold(&self.agents[id as usize]);
                 let was_contracting = self.agents[id as usize].state == AgentState::Contracting;
                 let handed_off = self.agents[id as usize].advance_phase_held(dt, speed, hold);

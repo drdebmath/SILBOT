@@ -175,6 +175,7 @@ fn no_particle_expands_without_being_pointed() {
             was_expanding[id] = now;
         }
         assert_no_shared_node(&sim);
+        assert_no_two_particles_share_a_cell(&sim, "whole fill");
         if sim.is_complete() {
             break;
         }
@@ -325,5 +326,158 @@ fn degenerate_round_durations_are_ignored() {
         if !(d.is_finite() && d > 0.0) {
             assert_eq!(n, 0, "speed {speed} fall {fall} move {mv}");
         }
+    }
+}
+
+/// No two particles, live or solidified, ever stand on the same cell, and the
+/// grid agrees: every live particle's node holds it (or the particle expanding
+/// into it), and no solidified cell holds a live particle.
+fn assert_no_two_particles_share_a_cell(sim: &Simulator, what: &str) {
+    let mut seen: Vec<(GridPos, usize)> = sim
+        .agents
+        .iter()
+        .enumerate()
+        .map(|(id, a)| (a.pos(), id))
+        .collect();
+    seen.sort_unstable();
+    for w in seen.windows(2) {
+        assert_ne!(
+            w[0].0, w[1].0,
+            "{what}: particles {} and {} share {:?}",
+            w[0].1, w[1].1, w[0].0
+        );
+    }
+    for a in sim.active_agents() {
+        assert_ne!(a.state, AgentState::Solidified, "{what}");
+        assert!(
+            !sim.grid.is_wall(a.x, a.y, a.z),
+            "{what}: live particle on a wall at {:?}",
+            a.pos()
+        );
+        if a.state == AgentState::Expanding {
+            assert!(
+                !sim.grid.is_wall(a.target_x, a.target_y, a.target_z),
+                "{what}: expanding into a wall at {:?}",
+                a.target_pos()
+            );
+        }
+        let occ = sim.grid.occupant(a.x, a.y, a.z);
+        assert!(
+            occ != NO_AGENT,
+            "{what}: the grid lost the particle at {:?}",
+            a.pos()
+        );
+    }
+}
+
+/// Review finding 3: in a three-particle vertical chain under the outward
+/// order, solidifying a chain member before the wave reaches it (the tail, as
+/// force-solidify does bottom-up, or any other member at any time) cancels the
+/// rest of the chain: nobody moves into the solidified cell, reservations are
+/// released, and nobody is left holding forever.
+#[test]
+fn solidifying_a_chain_member_cancels_the_chain() {
+    let cells = [[5, 1, 5], [5, 2, 5], [5, 3, 5], [5, 4, 5]];
+    for member in 0..3 {
+        for delay in [0, 1, 3, 6, 10, 20, 40] {
+            let what = format!("member {member} after {delay} updates");
+            let mut sim = column_sim(&cells, PushOrder::Outward);
+            let ids = [
+                sim.spawn_agent_at(GridPos::new(5, 4, 5)).unwrap(),
+                sim.spawn_agent_at(GridPos::new(5, 3, 5)).unwrap(),
+                sim.spawn_agent_at(GridPos::new(5, 2, 5)).unwrap(),
+            ];
+            assert!(sim.trigger_push(ids[0]));
+            for _ in 0..delay {
+                sim.update(0.05);
+                assert_no_two_particles_share_a_cell(&sim, &what);
+            }
+            if sim.agents[ids[member] as usize].state != AgentState::Solidified {
+                sim.make_solid(ids[member], true);
+            }
+            assert_no_two_particles_share_a_cell(&sim, &what);
+            for _ in 0..400 {
+                sim.update(0.05);
+                assert_no_two_particles_share_a_cell(&sim, &what);
+            }
+            // Everything has settled: no live particle is still mid-move or planned.
+            for a in sim.active_agents() {
+                assert!(a.is_idle(), "{what}: {:?} still {:?}", a.pos(), a.state);
+                assert!(a.planned.is_none(), "{what}: plan left at {:?}", a.pos());
+            }
+            // No cell is reserved by a particle that is not there.
+            for y in 1..=4 {
+                let occ = sim.grid.occupant(5, y, 5);
+                if occ != NO_AGENT {
+                    let a = sim.agents[occ as usize];
+                    assert!(
+                        a.pos() == GridPos::new(5, y, 5) || a.target_pos() == GridPos::new(5, y, 5),
+                        "{what}: y = {y} reserved by particle {occ} at {:?}",
+                        a.pos()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The same through the public path the review used: force-solidify (bottom-up,
+/// one particle per interval) while the outward wave is still under way.
+#[test]
+fn force_solidify_during_an_outward_push_keeps_cells_exclusive() {
+    let cells = [[5, 1, 5], [5, 2, 5], [5, 3, 5], [5, 4, 5]];
+    for interval in [0.0, 0.01, 0.05, 0.2] {
+        let mut sim = Simulator::new(&SimConfig {
+            seed: 1,
+            cavity_cells: Some(cells.to_vec()),
+            push_order: PushOrder::Outward,
+            solidify_queue_interval: interval,
+            ..SimConfig::default()
+        });
+        let first = sim.spawn_agent_at(GridPos::new(5, 4, 5)).unwrap();
+        sim.spawn_agent_at(GridPos::new(5, 3, 5)).unwrap();
+        sim.spawn_agent_at(GridPos::new(5, 2, 5)).unwrap();
+        assert!(sim.trigger_push(first));
+        let _ = sim.force_solidify_all();
+        for _ in 0..200 {
+            sim.update(0.05);
+            assert_no_two_particles_share_a_cell(&sim, &format!("interval {interval}"));
+        }
+        assert_eq!(sim.active_agent_count(), 0, "interval {interval}");
+    }
+}
+
+/// A whole outward fill of the `small_cavity_fill` cavity, force-solidified at
+/// many different moments (and with the stranded-particle scan on): cells stay
+/// exclusive throughout and the run drains.
+#[test]
+fn force_solidify_at_any_moment_of_an_outward_fill() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/small_cavity_fill.json")).unwrap();
+    let config = &fixture["config"];
+    let cells: Vec<[i32; 3]> = serde_json::from_value(config["cavity_cells"].clone()).unwrap();
+    let funnel: [i32; 3] = serde_json::from_value(config["funnels"][0].clone()).unwrap();
+    for (k, at) in [3usize, 7, 12, 20, 33, 50, 80, 130, 210]
+        .into_iter()
+        .enumerate()
+    {
+        let mut sim = Simulator::new(&SimConfig {
+            seed: 7 + k as u32,
+            cavity_cells: Some(cells.clone()),
+            push_order: PushOrder::Outward,
+            detect_trapped: k % 2 == 1,
+            ..SimConfig::default()
+        });
+        assert!(sim.place_funnel_at_node(GridPos::new(funnel[0], funnel[1], funnel[2])));
+        sim.toggle_auto_fill(true);
+        let what = format!("force solidify at step {at}");
+        for step in 0..at + 400 {
+            if step == at {
+                let _ = sim.force_solidify_all();
+            }
+            sim.update(0.1);
+            assert_no_two_particles_share_a_cell(&sim, &what);
+        }
+        assert_eq!(sim.active_agent_count(), 0, "{what}");
     }
 }
