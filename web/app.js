@@ -649,7 +649,11 @@ function onEnded() {
 async function start() {
   const pkg = new URL("./pkg/", import.meta.url);
   // The package is loaded with its build id, so new page code never meets a cached old binary.
-  const { id } = await fetch(new URL("build.json", pkg), { cache: "no-store" }).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+  // index.html carries the id (scripts/preload.mjs), and already preloads the package under it;
+  // build.json is the fallback for a page without the tag.
+  const tagged = document.querySelector('meta[name="wasm-build"]')?.content;
+  const { id } = tagged ? { id: tagged }
+    : await fetch(new URL("build.json", pkg), { cache: "no-store" }).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
   const suffix = id ? `?v=${encodeURIComponent(id)}` : "";
   wasm = await import(new URL(`silbot_wasm.js${suffix}`, pkg));
   await wasm.default({ module_or_path: new URL(`silbot_wasm_bg.wasm${suffix}`, pkg) });
