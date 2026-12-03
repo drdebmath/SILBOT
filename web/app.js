@@ -650,9 +650,9 @@ async function start() {
   const pkg = new URL("./pkg/", import.meta.url);
   // The package is loaded with its build id, so new page code never meets a cached old binary.
   // index.html (scripts/preload.mjs) asked for the current id at once and preloads the package under
-  // the id it was written for; the answer wins, so a stale cached page cannot pair new glue with an
-  // old cached core. build.json is the fallback for a page without the block.
-  const tagged = (await globalThis.wasmBuild) ?? document.querySelector('meta[name="wasm-build"]')?.content;
+  // the id it was written for. Only the fresh answer is trusted, so a stale cached page cannot pair
+  // new glue with an old cached core. Without the block, or if it failed, fetch build.json here.
+  const tagged = await globalThis.wasmBuild;
   const { id } = tagged ? { id: tagged }
     : await fetch(new URL("build.json", pkg), { cache: "no-store" }).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
   const suffix = id ? `?v=${encodeURIComponent(id)}` : "";
