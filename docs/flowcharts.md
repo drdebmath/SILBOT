@@ -2814,7 +2814,12 @@ flowchart TD
 async function start() {
   const pkg = new URL("./pkg/", import.meta.url);
   // The package is loaded with its build id, so new page code never meets a cached old binary.
-  const { id } = await fetch(new URL("build.json", pkg), { cache: "no-store" }).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+  // index.html (scripts/preload.mjs) asked for the current id at once and preloads the package under
+  // the id it was written for. Only the fresh answer is trusted, so a stale cached page cannot pair
+  // new glue with an old cached core. Without the block, or if it failed, fetch build.json here.
+  const tagged = await globalThis.wasmBuild;
+  const { id } = tagged ? { id: tagged }
+    : await fetch(new URL("build.json", pkg), { cache: "no-store" }).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
   const suffix = id ? `?v=${encodeURIComponent(id)}` : "";
   wasm = await import(new URL(`silbot_wasm.js${suffix}`, pkg));
   await wasm.default({ module_or_path: new URL(`silbot_wasm_bg.wasm${suffix}`, pkg) });
